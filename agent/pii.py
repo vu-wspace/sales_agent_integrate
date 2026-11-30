@@ -2,20 +2,16 @@
 #   - che trước khi gửi LLM / LangSmith / lịch sử hội thoại (redact)
 #   - che khi hiển thị trên thẻ xác nhận, tóm tắt đơn (mask_phone, mask_email)
 #   - che trong log (RedactFilter)
-#   - mã hóa khi lưu database (encrypt/decrypt), tra cứu bằng blind index HMAC (phone_key, email_key)
+#   - ký mã khách quen (customer_token); mã hóa khi lưu database do back-end làm (back-end/pii.py)
 import hashlib
 import hmac
 import logging
 import re
-from functools import lru_cache
-
-from cryptography.fernet import Fernet, InvalidToken
 
 from phone_sales import config
 
 PHONE_TOKEN = '[SỐ ĐIỆN THOẠI]'
 EMAIL_TOKEN = '[EMAIL]'
-ENC_PREFIX = 'enc:'  # giá trị đã mã hóa trong database (phân biệt với dữ liệu cũ chưa mã hóa)
 
 EMAIL_RE = re.compile(r'(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w-])')
 # Ứng viên số điện thoại: +84/84/0 rồi 9-10 chữ số, có thể cách bằng dấu cách, chấm, gạch ("0912 345 678").
@@ -26,7 +22,7 @@ VN_PHONE_RE = re.compile(r'0(?:\d{9}|2\d{9})')
 
 
 class PiiKeyError(RuntimeError):
-    """Thiếu hoặc sai PII_KEY: không mã hóa/giải mã được thông tin khách."""
+    """Thiếu PII_KEY: không ký được mã khách quen."""
 
 
 def normalize_phone(phone: str) -> str:
@@ -63,55 +59,18 @@ def mask_email(email: str | None) -> str | None:
     return f'{user[:2] if len(user) > 2 else user[:1]}***@{domain}'
 
 
-# ---------------------------------------------------------------- mã hóa trong database
-
-@lru_cache
-def _fernet(key: str) -> Fernet:
-    try:
-        return Fernet(key)
-    except (ValueError, TypeError) as e:
-        raise PiiKeyError('PII_KEY không hợp lệ (cần khóa Fernet base64 32 byte)') from e
-
+# ---------------------------------------------------------------- khóa ký (mã hóa trong database: back-end/pii.py)
 
 def _key() -> str:
     if not config.PII_KEY:
-        raise PiiKeyError('Chưa đặt PII_KEY trong .env: không mã hóa được số điện thoại, email của khách')
+        raise PiiKeyError('Chưa đặt PII_KEY trong .env: không ký được mã khách quen')
     return config.PII_KEY
 
 
-def encrypt(value: str | None) -> str | None:
-    if value is None:
-        return None
-    return ENC_PREFIX + _fernet(_key()).encrypt(value.encode()).decode()
-
-
-def decrypt(value: str | None) -> str | None:
-    # Giá trị cũ chưa mã hóa (không có tiền tố) trả nguyên
-    if not value or not value.startswith(ENC_PREFIX):
-        return value
-    try:
-        return _fernet(_key()).decrypt(value[len(ENC_PREFIX):].encode()).decode()
-    except InvalidToken as e:
-        raise PiiKeyError('Không giải mã được: PII_KEY khác khóa đã dùng để mã hóa') from e
-
-
-def is_encrypted(value: str | None) -> bool:
-    return bool(value) and value.startswith(ENC_PREFIX)
-
-
 def _blind(value: str) -> str:
-    # Fernet mỗi lần mã hóa ra chuỗi khác -> không tra cứu được; HMAC cố định theo khóa thì tra được mà
-    # không lưu giá trị gốc. Khóa HMAC tách khỏi khóa mã hóa (cùng sinh từ PII_KEY)
+    # HMAC theo khóa sinh từ PII_KEY, cùng cách với blind index của back-end/pii.py
     mac_key = hashlib.sha256(b'phone-sales-blind-index:' + _key().encode()).digest()
     return hmac.new(mac_key, value.encode(), hashlib.sha256).hexdigest()
-
-
-def phone_key(phone: str) -> str:
-    return _blind('phone:' + normalize_phone(phone))
-
-
-def email_key(email: str | None) -> str | None:
-    return _blind('email:' + email.strip().lower()) if email else None
 
 
 # ---------------------------------------------------------------- mã khách cho phiên chat mới

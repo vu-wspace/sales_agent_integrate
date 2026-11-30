@@ -6,7 +6,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
 from pyvi import ViTokenizer
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, Filter, FilterSelector, VectorParams
+from qdrant_client.models import Distance, PointIdsList, VectorParams
 from sentence_transformers import SentenceTransformer
 from phone_sales.config import COLLECTION, EMBEDDING_MODEL, QDRANT_URL, VECTOR_SIZE
 from phone_sales.data_prep import load_policy_chunks
@@ -71,9 +71,13 @@ def ingest(db: QdrantVectorStore) -> int:
                  metadata={'source': c.source, 'title': c.title, 'section': c.section})
         for c in chunks
     ]
-    # Xóa chunk cũ trước khi nạp: sửa file .md làm số chunk/nội dung đổi, giữ lại sẽ trả về chính sách cũ
-    get_client().delete(COLLECTION, points_selector=FilterSelector(filter=Filter()))
-    db.add_documents(docs, ids=chunk_ids(chunks))
+    # Ghi chunk mới trước (id trùng thì ghi đè), rồi mới xóa chunk không còn trong chính sách: không có lúc nào
+    # collection trống, khách đang chat trong lúc nạp lại (tin RabbitMQ) vẫn tra được chính sách
+    ids = chunk_ids(chunks)
+    db.add_documents(docs, ids=ids)
+    stale = stored_ids() - set(ids)
+    if stale:
+        get_client().delete(COLLECTION, points_selector=PointIdsList(points=list(stale)))
     return len(docs)
 
 def get_retriever(k: int = 3):

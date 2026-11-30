@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Literal
 
 import groq
-import psycopg
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.exceptions import ModelError
@@ -19,7 +18,7 @@ from langgraph.errors import GraphRecursionError
 from openrouter import errors as openrouter_errors
 from pydantic import BaseModel, Field, field_validator
 
-from phone_sales import mailer, orders, pii, promotions
+from phone_sales import backend, mailer, orders, pii, policy_events
 from phone_sales.agent import build_agent
 from phone_sales.config import AGENT_IMPL, AUTO_INGEST, PII_KEY, SMTP_HOST
 from phone_sales.graph import build_graph
@@ -202,18 +201,13 @@ def prepare_vector_db(retries: int = 30, delay: float = 2.0) -> int:
 async def lifespan(app: FastAPI):
     pii.install_log_filter()  # che số điện thoại, email trong log (handler của uvicorn đã có lúc này)
     if not PII_KEY:
-        log.error('Chưa đặt PII_KEY trong .env: POST /order sẽ lỗi (không mã hóa được thông tin khách)')
+        log.error('Chưa đặt PII_KEY trong .env: không ký được mã khách quen (POST /order, /session)')
     if not SMTP_HOST:
         log.warning('Chưa đặt SMTP_HOST trong .env: không gửi email xác nhận đơn hàng')
     n = await asyncio.to_thread(prepare_vector_db)
     log.info('Qdrant sẵn sàng: %d tài liệu', n)
-    try:
-        # Bảng customers, orders cho form đặt hàng; mã hóa số điện thoại, email còn ở dạng chữ thường
-        await asyncio.to_thread(orders.ensure_tables)
-    except psycopg.Error as e:
-        log.error('Chưa tạo được bảng đơn hàng (%s): POST /order sẽ lỗi tới khi Postgres sẵn sàng', type(e).__name__)
-    except pii.PiiKeyError as e:
-        log.error('Chưa mã hóa được thông tin khách cũ: %s', e)
+    policy_events.start()  # back-end báo chính sách đổi qua RabbitMQ -> nạp lại Qdrant
+    # Bảng đơn hàng, khách hàng, khuyến mãi do back-end tạo và quản lý (back-end/agent_orders.py)
     # InMemorySaver: lịch sử hội thoại nằm trong RAM của process -> mất khi restart, chỉ chạy 1 worker
     # graph: có trạng thái hội thoại + giỏ hàng (graph.py); agent: create_agent không có state riêng (agent.py)
     build = build_graph if AGENT_IMPL == 'graph' else build_agent
@@ -336,13 +330,10 @@ def order(req: OrderRequest, request: Request, background: BackgroundTasks):
         order_id = orders.create_order(cart, req.name, req.phone, req.address, req.fulfillment_type, req.payment,
                                        thread_id=req.thread_id, email=req.email, promo_code=req.promo_code)
         saved = orders.get_order(order_id)
-    except (orders.OrderError, promotions.PromoError) as e:
+    except orders.OrderError as e:
         raise HTTPException(409, str(e))
-    except psycopg.Error as e:
+    except backend.BackendError as e:
         log.error('Lỗi khi lưu đơn hàng', exc_info=e)
-        raise HTTPException(503, 'Dạ, em chưa lưu được đơn hàng, anh/chị thử lại sau ít phút giúp em nha.')
-    except pii.PiiKeyError as e:
-        log.error('Không mã hóa được thông tin khách: %s', e)
         raise HTTPException(503, 'Dạ, em chưa lưu được đơn hàng, anh/chị thử lại sau ít phút giúp em nha.')
     background.add_task(mailer.send_order_email, order_id)
     thanks = orders.thank_you(req.name)
@@ -364,14 +355,13 @@ def order_quote(req: QuoteRequest, request: Request):
     cart =request.app.state.agent.get_state({'configurable': {'thread_id': req.thread_id}}).values.get('cart') or []
     try:
         price = orders.quote(cart, req.promo_code)
-    except (orders.OrderError, promotions.PromoError) as e:
+    except orders.OrderError as e:
         raise HTTPException(409, str(e))
-    except psycopg.Error as e:
+    except backend.BackendError as e:
         log.error('Lỗi khi tính giá đơn hàng', exc_info=e)
         raise HTTPException(503, 'Dạ, em chưa kiểm tra được mã khuyến mãi, anh/chị thử lại sau ít phút giúp em nha.')
-    promo = price['promo']
     return QuoteResponse(subtotal=price['subtotal'], discount=price['discount'], total=price['total'],
-                         promo=promotions.label(promo), promo_text=promotions.describe(promo) if promo else None)
+                         promo=price['promo_label'], promo_text=price['promo_text'])
 
 @app.post('/session', response_model=SessionResponse)
 def new_session(req: SessionRequest, request: Request):
@@ -391,7 +381,7 @@ def new_session(req: SessionRequest, request: Request):
     if customer_id:
         try:
             profile = orders.customer_profile(customer_id)
-        except psycopg.Error as e:
+        except backend.BackendError as e:
             # Không đọc được database: vẫn mở phiên, chào như khách mới, giữ mã để lần sau thử lại
             log.error('Không đọc được thông tin khách quen', exc_info=e)
             return SessionResponse(thread_id=thread_id, greeting=GREETING, returning=False,

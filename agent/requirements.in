@@ -1,10 +1,8 @@
 fastapi
 uvicorn[standard]
-psycopg[binary]
 pydantic
 python-dotenv
 truststore
-cryptography
 jinja2
 fastapi-mail
 groq
@@ -24,3 +22,4 @@ sentence-transformers
 torch
 pyvi
 tavily-python
+pika

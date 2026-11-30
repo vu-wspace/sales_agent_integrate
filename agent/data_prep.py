@@ -1,8 +1,8 @@
-# Tách các file chính sách (.md) thành chunk nhỏ theo heading để nạp vào vector DB
+# Tách các chính sách (markdown) thành chunk nhỏ theo heading để nạp vào vector DB
 import re
 from dataclasses import dataclass
-from pathlib import Path
-from phone_sales.config import CHUNK_MAX_CHARS, POLICY_DIR
+from phone_sales import backend
+from phone_sales.config import CHUNK_MAX_CHARS
 
 @dataclass
 class Chunk:
@@ -74,18 +74,19 @@ def split_markdown(md: str, source: str) -> list[Chunk]:
             chunks += [Chunk(source, title, section, t) for t in _split_long(body)]
     return chunks
 
-def load_policy_chunks(policy_dir: Path = POLICY_DIR) -> list[Chunk]:
-    files = sorted(policy_dir.glob('*.md'))
-    if not files:
-        raise FileNotFoundError(f'Không có file chính sách .md trong {policy_dir}')
-    return [c for f in files for c in split_markdown(f.read_text(encoding='utf-8'), f.name)]
+def load_policy_chunks() -> list[Chunk]:
+    # Chính sách lấy từ back-end (bảng policies, GET /internal/policies); source vẫn dạng '<id>.md' như tên file cũ
+    policies = backend.get('/internal/policies')
+    if not policies:
+        raise ValueError('Back-end chưa có chính sách nào')
+    return [c for p in policies for c in split_markdown(p['markdown'], f"{p['id']}.md")]
 
 def main() -> None:
     chunks = load_policy_chunks()
     by_file: dict[str, int] = {}
     for c in chunks:
         by_file[c.source] = by_file.get(c.source, 0) + 1
-    print(f'Đã tách {len(chunks)} chunk từ {len(by_file)} file trong {POLICY_DIR}')
+    print(f'Đã tách {len(chunks)} chunk từ {len(by_file)} chính sách trên back-end')
     for name, n in by_file.items():
         print(f'  {name}: {n} chunk')
     longest = max(chunks, key=lambda c: len(c.page_content))

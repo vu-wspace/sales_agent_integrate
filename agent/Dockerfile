@@ -6,4 +6,4 @@ RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/wh
 # The code imports itself as `phone_sales` and config.py finds data at parents[2] / 'data_schema' = /app/data_schema
 COPY . src/phone_sales/
 ENV PYTHONPATH=/app/src
-CMD ["uvicorn", "phone_sales.api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "phone_sales.api:app", "--host", "0.0.0.0", "--port", "8002"]

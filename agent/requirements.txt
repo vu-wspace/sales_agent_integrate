@@ -1,4 +1,4 @@
-﻿# Exact versions, generated from requirements.in (the direct dependencies) inside the agent image:
+# Exact versions, generated from requirements.in (the direct dependencies) inside the agent image:
 #   docker compose run --rm --no-deps --entrypoint pip agent freeze > agent/requirements.txt
 # torch comes from the CPU index added in the Dockerfile.
 aiohappyeyeballs==2.7.1
@@ -75,17 +75,16 @@ opentelemetry-api==1.45.2
 orjson==3.13.0
 ormsgpack==1.13.1
 packaging==26.4
+pika==1.5.0
 portalocker==3.2.0
 propcache==0.5.4
 protobuf==7.36.2
-psycopg==3.3.9
-psycopg-binary==3.3.9
-pyasn1==0.6.5
 pyasn1_modules==0.4.2
+pyasn1==0.6.5
 pycparser==3.12
+pydantic_core==2.50.5
 pydantic==2.14.4
 pydantic-settings==2.16.3
-pydantic_core==2.50.5
 Pygments==2.21.0
 python-crfsuite==0.9.12
 python-dotenv==1.2.4
@@ -117,8 +116,8 @@ tqdm==4.70.1
 transformers==5.24.1
 truststore==0.10.5
 typer==0.29.3
-typing-inspection==0.4.5
 typing_extensions==4.16.0
+typing-inspection==0.4.5
 urllib3==2.8.0
 uuid_utils==0.20.0
 uvicorn==0.55.0

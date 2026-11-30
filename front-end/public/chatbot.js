@@ -161,13 +161,13 @@ let chatThreadId = null;
 let chatBusy = false;
 
 // Send the message as an HTTP POST and stream the agent's Server-Sent Events reply into `bubble`
-// (agent/api.py POST /chat/stream via nginx; EventSource cannot POST, so the body is read as a stream).
+// (gateway POST /chat/stream -> agent/api.py; EventSource cannot POST, so the body is read as a stream).
 // Events: start {thread_id}, status {text}, token {text}, reset, done {answer, cart, order_form...}, error {status, detail}.
 // Returns the done event, {answer} for an overload message or a reply cut off midway, or null to use the keyword replies.
 async function streamAgent(message, bubble) {
   let text = "";
   try {
-    const response = await fetch("/agent/chat/stream", {
+    const response = await fetch("/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ message, thread_id: chatThreadId }),

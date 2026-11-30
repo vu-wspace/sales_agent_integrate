@@ -81,6 +81,12 @@ def initialize_schema(db):
             discount BIGINT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS shop_promotions_usage ON shop_order_promotions(promo_id, account_id);
+        CREATE TABLE IF NOT EXISTS policies (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            markdown TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS pocket_promotions (
             promo_id TEXT PRIMARY KEY,
             code TEXT UNIQUE,
