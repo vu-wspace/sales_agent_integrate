@@ -1,25 +1,47 @@
 # Pocket — Website bán điện thoại
 
-Dự án có một frontend, một backend và một service PostgreSQL trong Docker Compose.
+Website bán điện thoại kèm trợ lý bán hàng AI (LangGraph), chạy bằng Docker Compose.
+
+```
+Front-end :8080 ─► Gateway FastAPI :8000 ─► REST ─────────► Back-end :8001 ─► PostgreSQL
+                                         └─► HTTP POST ────► Agent LangGraph :8002 (bộ nhớ hội thoại trong RAM)
+                                         ◄── SSE (stream) ──┘
+Agent ─► Back-end: API nội bộ /internal/* (header X-Internal-Token) cho tool: catalog, khuyến mãi, đơn hàng, chính sách
+Back-end ─► Agent: RabbitMQ (exchange fanout "policies") khi một chính sách đổi
+```
 
 | Service | Vai trò |
 | --- | --- |
-| `front-end` | HTML, CSS và JavaScript thuần. Nginx phục vụ website và chuyển tiếp yêu cầu API. |
-| `back-end` | Một ứng dụng FastAPI xử lý tài khoản, hồ sơ, danh mục, chính sách, giỏ hàng và đơn hàng COD mẫu. |
-| `postgres` | PostgreSQL lưu dữ liệu của backend trong volume `postgres_data`. |
+| `front-end` | HTML, CSS và JavaScript thuần. Nginx phục vụ website, chuyển mọi yêu cầu API tới gateway và giới hạn chat 10 tin/phút mỗi IP. |
+| `gateway` | FastAPI :8000, cổng duy nhất front-end gọi: `/api/*` và `/docs` tới back-end, `POST /chat/stream` tới agent và stream SSE về. Không chuyển tiếp `/internal/*`. |
+| `back-end` | FastAPI :8001 xử lý tài khoản, danh mục, chính sách, giỏ hàng, đơn hàng, và API nội bộ cho agent. Service duy nhất kết nối PostgreSQL. |
+| `agent` | Trợ lý bán hàng LangGraph :8002. Không có quyền vào database: mọi dữ liệu lấy qua API nội bộ của back-end. Chính sách được tìm trong Qdrant. |
+| `postgres` | PostgreSQL trong volume `postgres_data`, chỉ nằm ở mạng `data` cùng back-end. |
+| `rabbitmq` | Back-end báo agent khi chính sách đổi. Trang quản lý: http://127.0.0.1:15672 (guest/guest, chỉ dùng trên máy). |
+| `qdrant` | Vector của chính sách (agent tự nạp lại từ back-end khi khởi động, nên xóa volume `qdrant_data` an toàn). |
+| `mailpit` | Nhận email xác nhận đơn hàng khi chạy trên máy: http://127.0.0.1:8025. |
 
 ## Khởi động
 
-Từ thư mục gốc, chạy:
+1. Tạo file `.env` từ mẫu và điền giá trị (file này không đưa lên git):
 
-```powershell
-docker compose up --build --remove-orphans
-```
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+   - `INTERNAL_TOKEN` và `PII_KEY` bắt buộc; lệnh tạo nằm trong `.env.example`. Thiếu `INTERNAL_TOKEN` thì API nội bộ trả 503 và agent không đọc được sản phẩm. `PII_KEY` mã hóa số điện thoại, email của khách đặt qua chat; mất khóa là không đọc lại được dữ liệu đó.
+   - Key LLM (9Router, OpenRouter, NVIDIA, Gemini, Groq) và `TAVILY_API_KEY`: agent đọc khi khởi động. Key sai hoặc trống thì chatbot tự chuyển sang trả lời theo từ khóa.
+
+2. Từ thư mục gốc, chạy:
+
+   ```powershell
+   docker compose up --build --remove-orphans
+   ```
 
 - Cửa hàng — http://localhost:8080
-- Swagger UI, gồm API giỏ hàng — http://localhost:8080/docs
+- Swagger UI, gồm API giỏ hàng — http://localhost:8080/docs (không liệt kê API nội bộ)
 
-Backend tự tạo các bảng và nạp khuyến mãi mẫu khi khởi động. Để mở database trong container, chạy `docker compose exec postgres psql -U pocket -d pocket` rồi dùng `\dt` để xem bảng.
+Lần đầu khởi động, agent tải model embedding (~540 MB) nên mất vài phút mới sẵn sàng; trong lúc đó chatbot trả lời theo từ khóa. Backend tự tạo các bảng, nạp chính sách và khuyến mãi mẫu khi khởi động. Để mở database trong container, chạy `docker compose exec postgres psql -U pocket -d pocket` rồi dùng `\dt` để xem bảng.
 
 ### Chạy trực tiếp bằng Python
 
@@ -31,7 +53,7 @@ $env:DATABASE_URL = 'postgresql://pocket:pocket-dev@127.0.0.1:5433/pocket'
 python -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger.
+Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger. Cách này chỉ chạy backend: không có gateway và agent, nên chatbot trả lời theo từ khóa.
 
 ### Kết nối Neon trên Vercel
 
@@ -50,12 +72,28 @@ Nếu có file giỏ hàng, thêm `--cart data/cart.sqlite3`. Script đọc SQLi
 ## Dữ liệu và luồng mua hàng
 
 - Danh mục nằm trong PostgreSQL, ở các bảng `products`, `variants` và `compatibility`. Backend nạp ba file JSON từ `back-end/data/source/output` khi bảng `products` trống. API lấy giá và tồn kho từ PostgreSQL. Điện thoại nằm trong `products` với `category = 'phone'`. Củ sạc được lọc theo `accessory_type=charger`. Hình trên giao diện là minh họa.
-- Mục Chính sách đọc tài liệu Markdown từ `back-end/data/source/policies`. Nội dung là chính sách mẫu trong bộ dữ liệu.
+- Chính sách nằm trong bảng `policies`. Lần đầu khởi động, backend nạp các file Markdown trong `back-end/data/source/policies` (file mới được thêm, chính sách đã sửa qua API được giữ). Sửa chính sách bằng `PUT /internal/policies/{policy_id}` với body `{"markdown": "# Tiêu đề\n..."}` và header `X-Internal-Token`: backend lưu rồi báo agent qua RabbitMQ để nạp lại Qdrant. Nếu lúc đó RabbitMQ không chạy, API trả `"published": false` và agent tự đồng bộ khi kết nối lại RabbitMQ.
 - Backend nạp `back-end/data/source/promotions_sample.sql` vào PostgreSQL khi khởi động. Giao diện hiển thị thời gian và điều kiện theo dữ liệu nguồn. Khi đặt hàng, backend xác thực mã, phạm vi, giá trị đơn tối thiểu và số lượt sử dụng. Mỗi đơn áp dụng một ưu đãi. Nếu để trống mã, hệ thống chọn ưu đãi tự động đủ điều kiện có mức giảm cao nhất.
 - Người mua có thể tìm theo tên, lọc theo hãng, chọn phiên bản và chỉnh số lượng trong giỏ.
 - Sau khi đăng nhập thành công, website đưa người mua về trang chủ `/` và giữ giỏ hàng trong tab hiện tại. Trình duyệt lưu mã truy cập giỏ trong `sessionStorage`, còn backend lưu sản phẩm và số lượng trong PostgreSQL. Giỏ được làm trống sau khi đặt hàng thành công. Phiên đăng nhập có hạn một giờ.
-- Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng.
+- Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot gửi tin nhắn tới agent và hiện câu trả lời dần theo stream SSE. Khi agent chưa sẵn sàng hoặc lỗi, chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng. Khi agent mời đặt hàng, nút "Mở giỏ hàng để đặt" chép giỏ của agent sang giỏ của website để thanh toán.
 - Backend kiểm tra tồn kho và tính tổng theo giá trong dữ liệu nguồn. Đơn COD và lượt dùng ưu đãi được lưu vào PostgreSQL. Ngày hiệu lực của ưu đãi được giữ theo dữ liệu mẫu.
+- Website và agent dùng chung một số tồn kho (`variants.stock`): đặt hàng ở đâu cũng trừ có điều kiện trong cùng transaction, thiếu hàng thì trả 409 và không ghi gì. Mỗi phiên bản đặt tối đa 20 chiếc mỗi đơn ở cả hai nơi.
+
+## Kiểm thử
+
+Test tích hợp của backend chạy trên một PostgreSQL tạm, không bao giờ dùng database của Compose:
+
+```powershell
+docker run -d --rm --name pocket-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17-alpine
+Set-Location back-end
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt httpx
+$env:TEST_DATABASE_URL = 'postgresql://postgres:test@127.0.0.1:55432/postgres'
+.venv\Scripts\python.exe -m unittest -v
+```
+
+Dùng `127.0.0.1`, không dùng `localhost` (trên Windows `localhost` thử IPv6 trước và bị treo). Không đặt `TEST_DATABASE_URL` thì các test cần database được bỏ qua. Test gateway chạy trong `gateway/` bằng `python -m unittest -v` (cần `fastapi`, `httpx`); test tool của agent chạy trong image agent, lệnh ở đầu file `agent/test_tools.py`.
 
 | Phương thức | Đường dẫn |
 | --- | --- |

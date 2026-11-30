@@ -199,8 +199,9 @@ def order(body: Checkout, customer: Customer, request: Request, background: Back
                    VALUES (%s, %s, %s, %s, true)""",
                 lines,
             )
-        # variants.stock is shared with the sales agent, which can sell between our check above and here
-        for sku, quantity in quantities.items():
+        # variants.stock is shared with the sales agent, which can sell between our check above and here.
+        # Sorted, like agent_orders.create_order: orders locking rows in the same order cannot deadlock.
+        for sku, quantity in sorted(quantities.items()):
             if db.execute(
                 "UPDATE public.variants SET stock = stock - %s WHERE variant_id = %s AND stock >= %s",
                 (quantity, sku, quantity),
