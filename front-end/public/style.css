@@ -22,7 +22,7 @@
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
-  padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
   background: var(--paper);
   color: var(--ink);
   font: 16px/1.5 system-ui, sans-serif;
@@ -321,7 +321,15 @@ input[type="search"] { width: min(100%, 290px); }
 .pagination button { background: #fff; border-color: var(--line); }
 
 /* ---------- Footer ---------- */
-.footer { justify-content: space-between; padding: 20px 0 36px; border-top: 1px solid var(--line); }
+.footer {
+  justify-content: space-between;
+  padding: 8px 64px 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.footer .logo { font-size: 17px; gap: 6px; }
+.footer .logo span:first-child { width: 22px; height: 22px; border-radius: 6px; font-size: 12px; }
+.footer .logo-dot { margin-left: -6px; }
 
 /* ---------- Dialog (tài khoản, giỏ hàng) ---------- */
 #account-dialog, #cart-dialog {
@@ -535,7 +543,9 @@ body:has(#back-to-top:not([hidden])) .chatbot { bottom: 72px; }
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 10px;
   padding: 14px; background: var(--paper);
+  scrollbar-width: none;                 /* Firefox, Chrome mới */
 }
+.chatbot-messages::-webkit-scrollbar { display: none; }  /* Safari, Chrome cũ */
 .chat-message {
   align-self: flex-start; max-width: 87%; padding: 9px 12px;
   border-radius: 12px 12px 12px 4px; background: var(--tint-strong); color: var(--ink);

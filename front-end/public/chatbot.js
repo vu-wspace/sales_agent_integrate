@@ -117,7 +117,7 @@ function setChatbotOpen(open, restoreFocus = true) {
 
   if (open) {
     chatMessages.scrollTop = chatMessages.scrollHeight;
-    chatbotClose.focus();
+    chatInput.focus();
   } else if (restoreFocus) {
     chatbotToggle.focus();
   }
