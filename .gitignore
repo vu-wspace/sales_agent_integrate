@@ -5,6 +5,8 @@ __pycache__/
 /*.dump
 /back-end/data/*.sqlite3*
 /back-end/data/source/.cache/
+# Local-only Compose overrides (e.g. publishing back-end :8001 / agent :8002 on this machine)
+/compose.override.yaml
 
 .vercel
 .env*
