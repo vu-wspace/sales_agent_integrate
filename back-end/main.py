@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -14,6 +14,7 @@ from auth_service.main import router, session
 from catalog import read_catalog, seed_catalog
 from cart_service.main import router as cart_router
 from database import connect, initialize_schema
+from mailer import send_confirmation
 from promotions import price_order, promotion_status, read_promotions
 
 backend_dir = Path(__file__).resolve().parent
@@ -137,21 +138,21 @@ def prepare_order(db, promotions, items, account_id, code):
         if quantity > 20 or quantity > variant["stock"] - sold.get(sku, 0):
             raise HTTPException(409, "Insufficient stock")
     price = price_order(db, promotions, skus, catalog, quantities, account_id, code)
-    return quantities, skus, price
+    return quantities, skus, price, catalog
 
 
 @app.post("/api/orders/quote", tags=["Orders"])
 def quote(body: Quote, customer: Customer, request: Request):
     with connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        _, _, price = prepare_order(
+        _, _, price, _ = prepare_order(
             db, request.app.state.promotions, body.items, customer["id"], (body.promo_code or "").strip().upper()
         )
         return price
 
 
 @app.post("/api/orders", status_code=201, tags=["Orders"])
-def order(body: Checkout, customer: Customer, request: Request):
+def order(body: Checkout, customer: Customer, request: Request, background: BackgroundTasks):
     order_id = str(body.order_id)
     code = (body.promo_code or "").strip().upper()
 
@@ -180,7 +181,7 @@ def order(body: Checkout, customer: Customer, request: Request):
             return {"order_id": order_id, "total": existing[5], "subtotal": existing[5] + discount,
                     "discount": discount, "promo_id": promo_id, "promotion": description}
 
-        quantities, skus, price = prepare_order(db, request.app.state.promotions, body.items, customer["id"], code)
+        quantities, skus, price, catalog = prepare_order(db, request.app.state.promotions, body.items, customer["id"], code)
         if body.expected_total is not None and body.expected_total != price["total"]:
             raise HTTPException(409, "price_changed")
         lines = [
@@ -204,6 +205,19 @@ def order(body: Checkout, customer: Customer, request: Request):
                    VALUES (%s, %s, %s, %s, %s, %s)""",
                 (order_id, customer["id"], price["promo_id"], code, price["promotion"], price["discount"]),
             )
+    if body.email:  # queued after the commit above; runs once the response is sent
+        background.add_task(send_confirmation, body.email, {
+            "order_id": order_id, "name": body.recipient, "address": body.address,
+            "items": [
+                {"name": " ".join(filter(None, (catalog[skus[sku]["product_id"]]["name"], skus[sku]["storage"], skus[sku]["color"]))),
+                 "qty": quantity, "unit_price": unit_price}
+                for _, sku, quantity, unit_price in lines
+            ],
+            "subtotal": price["subtotal"], "discount": price["discount"], "total": price["total"],
+            "promo": code or price["promotion"],
+            "fulfillment": "Giao hàng tận nơi", "payment": "Thanh toán khi nhận hàng (COD)",
+            "note": "Pocket sẽ gọi điện xác nhận trước khi giao hàng.",
+        })
     return {"order_id": order_id, **price}
 
 
