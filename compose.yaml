@@ -1,3 +1,7 @@
+# Front-end :8080 -> FastAPI gateway :8000 -> REST: back-end :8001 (PostgreSQL)
+#                                          -> chat: LangGraph agent :8002, SSE back (conversation memory in RAM)
+# Agent -> back-end: internal API / tool calling (/internal/*, X-Internal-Token)
+# Back-end -> agent: RabbitMQ "policies" exchange when a policy changes
 services:
   front-end:
     image: nginx:alpine
@@ -6,35 +10,106 @@ services:
     volumes:
       - ./front-end/public:/usr/share/nginx/html:ro
       - ./front-end/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [app]
+    depends_on:
+      gateway:
+        condition: service_healthy
+  gateway:  # FastAPI :8000, the only API the storefront calls (REST -> back-end, chat SSE -> agent)
+    build: ./gateway
+    environment:
+      BACKEND_URL: http://back-end:8001
+      AGENT_URL: http://agent:8002
+    networks: [app]
     depends_on:
       back-end:
         condition: service_healthy
+      agent:
+        condition: service_started  # chat falls back to keyword replies until the agent is ready
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   back-end:
     build: ./back-end
-    command: ["uvicorn", "main:app", "--host", "0.0.0.0"]
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://pocket:pocket-dev@postgres:5432/pocket}
       STORE_DATA_DIR: /store-data
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_FROM: ${SMTP_FROM:-Pocket <no-reply@pocket.test>}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}  # agent -> /internal/* (see .env.example)
+      PII_KEY: ${PII_KEY:-}                # encrypts phone/email of chat orders
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
     volumes:
+      - ./back-end/data/source/orders.sql:/store-data/orders.sql:ro
       - ./back-end/data/source/output:/store-data/output:ro
-      - ./back-end/data/source/policies:/store-data/policies:ro
+      - ./back-end/data/source/policies:/store-data/policies:ro  # first-run seed of the policies table
       - ./back-end/data/source/promotions_sample.sql:/store-data/promotions_sample.sql:ro
+    networks: [app, data]
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 10
+  agent:  # LangGraph :8002, no database access (not on the data network)
+    build: ./agent
+    env_file:
+      - path: .env  # LLM / Tavily API keys, INTERNAL_TOKEN, PII_KEY: see .env.example
+        required: false
+    environment:
+      BACKEND_URL: http://back-end:8001
+      QDRANT_URL: http://qdrant:6333
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      ROUTER9_BASE_URL: ${ROUTER9_BASE_URL:-http://host.docker.internal:20128/v1}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      MAIL_FROM: ${MAIL_FROM:-Pocket <no-reply@pocket.test>}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    networks: [app]
+    depends_on:
+      back-end:
+        condition: service_healthy  # tools and policies come from its internal API
+      qdrant:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 300s  # first start downloads the embedding model
+  rabbitmq:  # policy updates back-end -> agent; management UI on 127.0.0.1:15672 (guest/guest)
+    image: rabbitmq:4-management-alpine
+    ports:
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  qdrant:
+    image: qdrant/qdrant
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks: [app]
   mailpit:
     image: axllent/mailpit
     ports:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
+    networks: [app]
   postgres:
     image: postgres:17-alpine
     environment:
@@ -45,10 +120,17 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks: [data]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "pocket", "-d", "pocket"]
       interval: 5s
       timeout: 3s
       retries: 10
+networks:
+  app:   # every service except PostgreSQL
+  data:  # PostgreSQL and the back-end only
 volumes:
   postgres_data:
+  qdrant_data:
+  rabbitmq_data:
+  hf_cache:

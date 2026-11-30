@@ -1,3 +1,4 @@
+import logging
 import os
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -10,10 +11,14 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, R
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
+import agent_orders
+import pii
+import policies as policy_store
 from auth_service.main import router, session
 from catalog import read_catalog, seed_catalog
 from cart_service.main import router as cart_router
-from database import connect, initialize_schema
+from database import apply_shop_sales, connect, initialize_schema
+from internal_api import router as internal_router
 from mailer import send_confirmation
 from promotions import price_order, promotion_status, read_promotions
 
@@ -26,21 +31,25 @@ NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.policies = {}
-    for path in sorted((data_dir / "policies").glob("*.md")):
-        markdown = path.read_text(encoding="utf-8-sig")
-        title = markdown.splitlines()[0].removeprefix("# ").strip()
-        app.state.policies[path.stem] = {"id": path.stem, "title": title, "markdown": markdown}
     with connect() as db:
         initialize_schema(db)
+        policy_store.seed_policies(db, data_dir / "policies")
         seed_catalog(db, catalog_dir)
+        apply_shop_sales(db)
         app.state.promotions = read_promotions(db, data_dir / "promotions_sample.sql")
+        # Tables for orders placed in the agent's chat, plus the same sample promotions for it
+        agent_orders.ensure_tables(db, data_dir / "orders.sql", data_dir / "promotions_sample.sql")
+    try:
+        agent_orders.encrypt_existing()
+    except pii.PiiKeyError as e:
+        logging.getLogger("uvicorn.error").error("Chat orders unavailable until PII_KEY is fixed: %s", e)
     yield
 
 
 app = FastAPI(title="Pocket Store API", lifespan=lifespan)
 app.include_router(router)
 app.include_router(cart_router)
+app.include_router(internal_router)
 
 
 class Item(BaseModel):
@@ -62,12 +71,6 @@ class Checkout(Quote):
     expected_total: int | None = Field(default=None, ge=0)
 
 
-def sold_quantities(db):
-    return dict(db.execute(
-        "SELECT variant_id, SUM(quantity) FROM shop_order_items GROUP BY variant_id"
-    ))
-
-
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -84,7 +87,6 @@ def products(response: Response, category: Literal["phone", "accessory", "charge
     with connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         catalog, variants = read_catalog(db)
-        sold = sold_quantities(db)
     response.headers["Cache-Control"] = "no-store"
     return [
         {
@@ -93,10 +95,7 @@ def products(response: Response, category: Literal["phone", "accessory", "charge
             "brand": product["brand"],
             "category": product["category"],
             "accessory_type": product["accessory_type"],
-            "variants": [
-                {**v, "stock": max(0, v["stock"] - sold.get(v["variant_id"], 0))}
-                for v in variants[product["product_id"]]
-            ],
+            "variants": variants[product["product_id"]],
         }
         for product in catalog.values()
         if category == "all" or category == product["category"]
@@ -105,13 +104,15 @@ def products(response: Response, category: Literal["phone", "accessory", "charge
 
 
 @app.get("/api/policies", tags=["Policies"])
-def policies(request: Request):
-    return [{"id": policy["id"], "title": policy["title"]} for policy in request.app.state.policies.values()]
+def policies():
+    with connect() as db:
+        return policy_store.list_policies(db)
 
 
 @app.get("/api/policies/{policy_id}", tags=["Policies"])
-def policy(policy_id: str, request: Request):
-    result = request.app.state.policies.get(policy_id)
+def policy(policy_id: str):
+    with connect() as db:
+        result = policy_store.get_policy(db, policy_id)
     if result is None:
         raise HTTPException(404, "Policy not found")
     return result
@@ -130,12 +131,11 @@ def prepare_order(db, promotions, items, account_id, code):
         quantities[item.variant_id] += item.quantity
     catalog, variants = read_catalog(db, list(quantities))
     skus = {variant["variant_id"]: variant for group in variants.values() for variant in group}
-    sold = sold_quantities(db)
     for sku, quantity in quantities.items():
         variant = skus.get(sku)
         if variant is None:
             raise HTTPException(422, "Unknown variant")
-        if quantity > 20 or quantity > variant["stock"] - sold.get(sku, 0):
+        if quantity > 20 or quantity > variant["stock"]:
             raise HTTPException(409, "Insufficient stock")
     price = price_order(db, promotions, skus, catalog, quantities, account_id, code)
     return quantities, skus, price, catalog
@@ -195,9 +195,17 @@ def order(body: Checkout, customer: Customer, request: Request, background: Back
         )
         with db.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price) VALUES (%s, %s, %s, %s)",
+                """INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price, stock_applied)
+                   VALUES (%s, %s, %s, %s, true)""",
                 lines,
             )
+        # variants.stock is shared with the sales agent, which can sell between our check above and here
+        for sku, quantity in quantities.items():
+            if db.execute(
+                "UPDATE public.variants SET stock = stock - %s WHERE variant_id = %s AND stock >= %s",
+                (quantity, sku, quantity),
+            ).rowcount == 0:
+                raise HTTPException(409, "Insufficient stock")
         if price["promo_id"] or code:
             db.execute(
                 """INSERT INTO shop_order_promotions

@@ -70,6 +70,8 @@ def initialize_schema(db):
             PRIMARY KEY (order_id, variant_id)
         );
         CREATE INDEX IF NOT EXISTS shop_items_variant ON shop_order_items(variant_id);
+        -- false: not yet subtracted from variants.stock (orders from before stock was decremented, or migrate_sqlite.py)
+        ALTER TABLE shop_order_items ADD COLUMN IF NOT EXISTS stock_applied BOOLEAN NOT NULL DEFAULT false;
         CREATE TABLE IF NOT EXISTS shop_order_promotions (
             order_id TEXT PRIMARY KEY REFERENCES shop_orders(id),
             account_id BIGINT NOT NULL,
@@ -79,6 +81,12 @@ def initialize_schema(db):
             discount BIGINT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS shop_promotions_usage ON shop_order_promotions(promo_id, account_id);
+        CREATE TABLE IF NOT EXISTS policies (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            markdown TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS pocket_promotions (
             promo_id TEXT PRIMARY KEY,
             code TEXT UNIQUE,
@@ -94,4 +102,19 @@ def initialize_schema(db):
             usage_limit INTEGER,
             per_customer_limit INTEGER
         );
+    """)
+
+
+def apply_shop_sales(db):
+    """Subtract website sales not yet taken off variants.stock, the stock the sales agent also reads and decrements.
+    Run after seed_catalog so a freshly seeded catalog gets the sales too."""
+    db.execute("""
+        WITH pending AS (
+            UPDATE shop_order_items SET stock_applied = true
+            WHERE NOT stock_applied AND variant_id IN (SELECT variant_id FROM public.variants)
+            RETURNING variant_id, quantity
+        )
+        UPDATE public.variants v SET stock = GREATEST(0, v.stock - p.quantity)
+        FROM (SELECT variant_id, SUM(quantity) AS quantity FROM pending GROUP BY variant_id) p
+        WHERE v.variant_id = p.variant_id
     """)

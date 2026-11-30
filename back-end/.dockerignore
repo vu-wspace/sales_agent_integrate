@@ -9,3 +9,8 @@
 !catalog.py
 !promotions.py
 !mailer.py
+!internal_api.py
+!agent_orders.py
+!agent_promotions.py
+!pii.py
+!policies.py

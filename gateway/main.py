@@ -1,0 +1,69 @@
+"""API gateway: the only service the storefront calls.
+
+/api/*, /docs, /openapi.json  -> back-end (REST)
+POST /chat/stream             -> LangGraph agent, its Server-Sent Events streamed back as they arrive
+
+Internal routes (back-end /internal/*, the agent's /order, /session...) are never forwarded.
+"""
+import os
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
+
+BACKEND_URL = os.getenv("BACKEND_URL", "http://back-end:8001")
+AGENT_URL = os.getenv("AGENT_URL", "http://agent:8002")
+# Not copied between hops: they describe this connection, not the message
+HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "host", "content-length",
+              "proxy-authorization", "proxy-authenticate"}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # read=120: longest silence allowed between SSE events while the agent works through its LLM fallbacks
+    app.state.client = httpx.AsyncClient(timeout=httpx.Timeout(10, read=120))
+    yield
+    await app.state.client.aclose()
+
+
+app = FastAPI(title="Pocket gateway", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+async def forward(request: Request, url: str):
+    client: httpx.AsyncClient = request.app.state.client
+    upstream = client.build_request(
+        request.method, url, params=request.query_params, content=await request.body(),
+        headers=[(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP],
+    )
+    try:
+        response = await client.send(upstream, stream=True)
+    except httpx.HTTPError as e:
+        return JSONResponse({"detail": f"Upstream unavailable ({type(e).__name__})"}, status_code=502)
+    return StreamingResponse(
+        response.aiter_raw(), status_code=response.status_code,
+        headers={k: v for k, v in response.headers.items() if k.lower() not in HOP_BY_HOP},
+        background=BackgroundTask(response.aclose),
+    )
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def backend_api(path: str, request: Request):
+    return await forward(request, f"{BACKEND_URL}/api/{path}")
+
+
+@app.get("/docs")
+@app.get("/openapi.json")
+async def backend_docs(request: Request):
+    return await forward(request, f"{BACKEND_URL}{request.url.path}")
+
+
+@app.post("/chat/stream")
+async def chat_stream(request: Request):
+    return await forward(request, f"{AGENT_URL}/chat/stream")

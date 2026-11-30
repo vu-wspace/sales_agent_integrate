@@ -3,11 +3,15 @@ from pathlib import Path
 
 # Đường dẫn dữ liệu (dự án cài dạng editable nên tính từ vị trí file này: src/phone_sales/config.py)
 ROOT = Path(__file__).resolve().parents[2]
-POLICY_DIR = ROOT / 'data_schema' / 'policies'   # chính sách đổi trả, giao hàng, trả góp, bảo hành (.md) -> nạp vào Qdrant
+# Chính sách (đổi trả, giao hàng, trả góp, bảo hành) lấy từ back-end, nạp vào Qdrant; back-end báo chính sách đổi
+# qua RabbitMQ (exchange fanout 'policies', xem policy_events.py)
+RABBITMQ_URL = os.getenv('RABBITMQ_URL', 'amqp://guest:guest@localhost:5672/')
 CHUNK_MAX_CHARS = 900                            # model bkai cắt ở 256 token, chunk dài hơn sẽ mất phần cuối khi embed
 
-# Database sản phẩm (products, variants, compatibility). Mặc định trỏ tới container phone_db (cổng 5433)
-DATABASE_URL = os.getenv('DATABASE_URL', 'postgresql://postgres:postgres@localhost:5433/phone')
+# Agent không kết nối PostgreSQL: sản phẩm, khuyến mãi, đơn hàng, khách hàng đều qua API nội bộ của back-end
+# (back-end/internal_api.py), kèm header X-Internal-Token
+BACKEND_URL = os.getenv('BACKEND_URL', 'http://localhost:8001')
+INTERNAL_TOKEN = os.getenv('INTERNAL_TOKEN', '')
 
 # Vector DB
 QDRANT_URL = os.getenv('QDRANT_URL', 'http://localhost:6333')
