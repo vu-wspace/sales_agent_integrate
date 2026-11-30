@@ -959,3 +959,51 @@ if (token) {
     if (cartDialog.open) renderCart();
   });
 }
+
+// Hamburger menu cho Pocket
+(() => {
+  const header = document.querySelector('.site-header');
+  const toggle = document.querySelector('.menu-toggle');
+  const menu = document.getElementById('main-menu');
+  if (!header || !toggle || !menu) return;
+
+  const isOpen = () => header.classList.contains('menu-open');
+
+  function setMenu(open) {
+    header.classList.toggle('menu-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', open ? 'Đóng menu' : 'Mở menu');
+  }
+
+  toggle.addEventListener('click', () => setMenu(!isOpen()));
+
+  // Bấm một danh mục thì đóng menu
+  menu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
+
+  // Nút "Đăng nhập" trong menu dùng lại chức năng của nút #account gốc
+  const login = menu.querySelector('.nav-login button');
+  const account = document.getElementById('account');
+  if (login && account) {
+    login.addEventListener('click', () => {
+      setMenu(false);
+      account.click();
+    });
+    // Đồng bộ chữ khi app.js đổi nút #account (ví dụ hiện tên sau khi đăng nhập)
+    const sync = () => { login.textContent = account.textContent.trim() || 'Đăng nhập'; };
+    sync();
+    new MutationObserver(sync).observe(account, { childList: true, characterData: true, subtree: true });
+  }
+
+  // Esc để đóng
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isOpen()) {
+      setMenu(false);
+      toggle.focus();
+    }
+  });
+
+  // Phóng to lại màn hình desktop thì tự reset
+  window.matchMedia('(min-width: 681px)').addEventListener('change', (e) => {
+    if (e.matches) setMenu(false);
+  });
+})();

@@ -650,3 +650,105 @@ body:has(#back-to-top:not([hidden])) .chatbot { bottom: 72px; }
   color: var(--accent-dark);
   font-weight: 650;
 }
+
+/* ===== Hamburger menu (Pocket) ===== */
+.menu-toggle {
+  display: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid #e5dfef;
+  border-radius: 9px;
+  background: #fff;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+}
+.menu-toggle-bar,
+.menu-toggle-bar::before,
+.menu-toggle-bar::after {
+  display: block;
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: #201a35;
+}
+.menu-toggle-bar { position: relative; transition: background .2s; }
+.menu-toggle-bar::before,
+.menu-toggle-bar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  transition: top .25s ease, transform .25s ease;
+}
+.menu-toggle-bar::before { top: -6px; }
+.menu-toggle-bar::after  { top: 6px; }
+
+/* ☰ → ✕ */
+.menu-toggle[aria-expanded="true"] .menu-toggle-bar { background: transparent; }
+.menu-toggle[aria-expanded="true"] .menu-toggle-bar::before { top: 0; transform: rotate(45deg); }
+.menu-toggle[aria-expanded="true"] .menu-toggle-bar::after  { top: 0; transform: rotate(-45deg); }
+.menu-toggle:focus-visible { outline: 2px solid #4628a3; outline-offset: 2px; }
+
+/* Mục "Đăng nhập" trong menu chỉ hiện trên mobile */
+.store-nav .nav-login { display: none; }
+
+@media (max-width: 860px) {
+  .menu-toggle { display: inline-flex; }
+  .site-header #account { display: none; }
+
+  .top-menu-bar {
+    max-height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    background: #fff;
+    border-bottom: 1px solid transparent;
+    transition: max-height .3s ease, visibility .3s;
+  }
+  .site-header.menu-open + .top-menu-bar {
+    max-height: 80vh;
+    visibility: visible;
+    border-bottom-color: #e5dfef;
+    box-shadow: 0 12px 24px rgba(32, 26, 53, .08);
+  }
+
+  .store-nav ul {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 8px 0 16px;
+  }
+  .store-nav li { width: 100%; }
+  .store-nav a,
+  .store-nav .nav-login button {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 12px 14px;
+    font-size: 15px;
+    text-align: left;
+  }
+  .store-nav .nav-login {
+    display: block;
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px solid #e5dfef;
+  }
+  .store-nav .nav-login button {
+    border: 0;
+    border-radius: 9px;
+    background: #eee8ff;
+    color: #4628a3;
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-toggle-bar,
+  .menu-toggle-bar::before,
+  .menu-toggle-bar::after,
+  .top-menu-bar { transition: none; }
+}

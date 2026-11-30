@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Khám phá iPhone và Samsung Galaxy tại Pocket.">
   <title>Pocket — Cửa hàng điện thoại</title>
-  <link rel="stylesheet" href="/style.css?v=pocket-refresh">
+  <link rel="stylesheet" href="/style.css?v=pocket-refresh-2">
   <link rel="stylesheet" href="/promotions-ux.css">
-  <script src="/app.js?v=pocket-refresh" defer></script>
+  <script src="/app.js?v=pocket-refresh-2" defer></script>
   <script src="/promotions-ux.js" defer></script>
   <script src="/chatbot.js" defer></script>
 </head>
@@ -19,10 +19,13 @@
       <div class="actions">
         <button type="button" id="account" class="quiet">Đăng nhập</button>
         <button type="button" id="open-cart" class="bag">Giỏ hàng <span id="cart-count">0</span></button>
+        <button type="button" class="menu-toggle" aria-controls="main-menu" aria-expanded="false" aria-label="Mở menu">
+          <span class="menu-toggle-bar" aria-hidden="true"></span>
+        </button>
       </div>
     </div>
   </header>
-  <div class="top-menu-bar">
+  <div class="top-menu-bar" id="main-menu">
     <nav class="wrap store-nav" aria-label="Điều hướng chính">
       <ul>
         <li><a href="/">Trang chủ</a></li>
@@ -31,6 +34,7 @@
         <li><a href="#cu-sac">Củ sạc</a></li>
         <li><a href="#khuyen-mai">Khuyến mãi</a></li>
         <li><a href="#chinh-sach">Chính sách</a></li>
+        <li class="nav-login"><button type="button">Đăng nhập</button></li>
       </ul>
     </nav>
   </div>
