@@ -246,7 +246,61 @@ async function sendChatMessage(text) {
   }
 }
 
+// The agent's own greeting (POST /chat/session -> agent /session) replaces the static one in index.html and
+// opens the conversation thread. When the agent is unreachable the static greeting stays.
+async function startAgentSession() {
+  try {
+    const response = await fetch("/chat/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!response.ok) return;
+    const { greeting, thread_id: threadId } = await response.json();
+    chatThreadId ??= threadId;  // a message sent meanwhile already started its own thread: keep that one
+    const first = chatMessages.querySelector(".chat-message");
+    if (greeting && first) {
+      first.classList.add("md");
+      renderAgentMessage(first, greeting);
+    }
+  } catch {
+    // keep the static greeting
+  }
+}
+
+// Policy hints above the input, one per store policy ("Chính sách bảo hành sản phẩm Apple" -> "Bảo hành Apple").
+// They replace the static Giao hàng / Đổi trả hints; "Khuyến mãi" (not a policy) stays last.
+async function loadPolicyHints() {
+  try {
+    const response = await fetch("/api/policies");
+    if (!response.ok) return;
+    const policies = await response.json();
+    if (!policies.length) return;
+    const topics = document.querySelector("#chatbot-topics");
+    const hints = policies.map(({ title }) => {
+      const label = title.replace(/^chính sách\s+/i, "").replace(/sản phẩm\s+/i, "");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label.charAt(0).toUpperCase() + label.slice(1);
+      button.dataset.question = `Cho em hỏi về ${title.charAt(0).toLowerCase()}${title.slice(1)}`;
+      return button;
+    });
+    const promo = topics.querySelector("[data-hint='promotions']");
+    topics.replaceChildren(...hints, ...(promo ? [promo] : []));
+    setChatBusy(chatBusy);  // new buttons follow the current busy state
+  } catch {
+    // keep the static hints
+  }
+}
+
+let chatStarted = false;
+
 function setChatbotOpen(open, restoreFocus = true) {
+  if (open && !chatStarted) {
+    chatStarted = true;
+    startAgentSession();
+    loadPolicyHints();
+  }
   chatbot.hidden = !open;
   chatbotToggle.hidden = open;
 
@@ -287,5 +341,5 @@ chatForm.addEventListener("submit", (event) => {
 });
 document.querySelector("#chatbot-topics").addEventListener("click", (event) => {
   const button = event.target.closest("button");
-  if (button) sendChatMessage(button.textContent);
+  if (button) sendChatMessage(button.dataset.question || button.textContent);
 });

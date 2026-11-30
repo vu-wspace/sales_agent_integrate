@@ -2,6 +2,7 @@
 
 /api/*, /docs, /openapi.json  -> back-end (REST)
 POST /chat/stream             -> LangGraph agent, its Server-Sent Events streamed back as they arrive
+POST /chat/session            -> agent /session: greeting and thread_id for a new conversation
 
 Internal routes (back-end /internal/*, the agent's /order, /session...) are never forwarded.
 """
@@ -67,3 +68,9 @@ async def backend_docs(request: Request):
 @app.post("/chat/stream")
 async def chat_stream(request: Request):
     return await forward(request, f"{AGENT_URL}/chat/stream")
+
+
+@app.post("/chat/session")
+async def chat_session(request: Request):
+    """New conversation: the agent's greeting (by name for a signed returning-customer token) and its thread_id."""
+    return await forward(request, f"{AGENT_URL}/session")

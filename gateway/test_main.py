@@ -57,6 +57,11 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
         self.assertEqual(response.content, b"".join(events))
 
+    def test_chat_session_goes_to_the_agent_session_endpoint(self):
+        response = self.client.post("/chat/session", json={})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((self.seen[0].method, str(self.seen[0].url)), ("POST", f"{main.AGENT_URL}/session"))
+
     def test_internal_and_agent_only_routes_are_not_exposed(self):
         for method, path in [("GET", "/internal/catalog"), ("POST", "/order"), ("POST", "/session"),
                              ("GET", "/api/../internal/catalog")]:
