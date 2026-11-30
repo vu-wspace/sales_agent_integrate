@@ -13,20 +13,34 @@ services:
     build: ./back-end
     command: ["uvicorn", "main:app", "--host", "0.0.0.0"]
     environment:
-      AUTH_DATABASE: /data/store/auth.sqlite3
-      CART_DATABASE: /data/cart/cart.sqlite3
+      DATABASE_URL: ${DATABASE_URL:-postgresql://pocket:pocket-dev@postgres:5432/pocket}
       STORE_DATA_DIR: /store-data
     volumes:
-      - auth_data:/data/store
-      - cart_data:/data/cart
       - ./back-end/data/source/output:/store-data/output:ro
       - ./back-end/data/source/policies:/store-data/policies:ro
       - ./back-end/data/source/promotions_sample.sql:/store-data/promotions_sample.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 10
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: pocket
+      POSTGRES_USER: pocket
+      POSTGRES_PASSWORD: pocket-dev
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "pocket", "-d", "pocket"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 volumes:
-  auth_data:
-  cart_data:
+  postgres_data:

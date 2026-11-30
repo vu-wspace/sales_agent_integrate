@@ -1,29 +1,17 @@
-import sqlite3
-from contextlib import closing
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
+from psycopg.rows import dict_row
 
 
-def read_promotions(path):
-    # Load the repository's PostgreSQL seed into an isolated, temporary SQLite database.
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.row_factory = sqlite3.Row
-        db.executescript("""
-            CREATE TABLE promotions (
-                promo_id TEXT PRIMARY KEY, code TEXT, description TEXT,
-                discount_type TEXT, value INTEGER, max_discount INTEGER,
-                min_order INTEGER, scope TEXT, scope_value TEXT,
-                starts_at TEXT, ends_at TEXT, usage_limit INTEGER,
-                per_customer_limit INTEGER
-            );
-        """)
-        seed = path.read_text(encoding="utf-8-sig")
-        db.executescript(seed.replace("INSERT INTO public.promotions", "INSERT INTO promotions", 1))
-        promotions = [dict(row) for row in db.execute("SELECT * FROM promotions ORDER BY promo_id")]
+def read_promotions(db, path):
+    seed = path.read_text(encoding="utf-8-sig")
+    db.execute(seed.replace("INSERT INTO public.promotions", "INSERT INTO pocket_promotions", 1))
+    with db.cursor(row_factory=dict_row) as cursor:
+        promotions = cursor.execute("SELECT * FROM pocket_promotions ORDER BY promo_id").fetchall()
     for promo in promotions:
         for field in ("starts_at", "ends_at"):
-            promo[field] = datetime.fromisoformat(promo[field]).isoformat()
+            promo[field] = promo[field].isoformat()
     return promotions
 
 
@@ -66,8 +54,8 @@ def price_order(db, promotions, skus, products, quantities, account_id, code):
                 raise HTTPException(422, "promo_ineligible")
             continue
         used, used_by_customer = db.execute(
-            """SELECT COUNT(*), COUNT(CASE WHEN account_id = ? THEN 1 END)
-               FROM shop_order_promotions WHERE promo_id = ?""",
+            """SELECT COUNT(*), COUNT(*) FILTER (WHERE account_id = %s)
+               FROM shop_order_promotions WHERE promo_id = %s""",
             (account_id, promo["promo_id"]),
         ).fetchone()
         if ((promo["usage_limit"] is not None and used >= promo["usage_limit"])

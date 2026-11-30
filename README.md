@@ -1,11 +1,12 @@
 # Pocket — Website bán điện thoại
 
-Dự án có hai service trong Docker Compose.
+Dự án có một frontend, một backend và một service PostgreSQL trong Docker Compose.
 
 | Service | Vai trò |
 | --- | --- |
 | `front-end` | HTML, CSS và JavaScript thuần. Nginx phục vụ website và chuyển tiếp yêu cầu API. |
 | `back-end` | Một ứng dụng FastAPI xử lý tài khoản, hồ sơ, danh mục, chính sách, giỏ hàng và đơn hàng COD mẫu. |
+| `postgres` | PostgreSQL lưu dữ liệu của backend trong volume `postgres_data`. |
 
 ## Khởi động
 
@@ -18,28 +19,43 @@ docker compose up --build --remove-orphans
 - Cửa hàng — http://localhost:8080
 - Swagger UI, gồm API giỏ hàng — http://localhost:8080/docs
 
-Service `back-end` dùng lại hai volume hiện có. `auth_data` lưu tài khoản, phiên và đơn hàng, còn `cart_data` lưu giỏ hàng. Tham số `--remove-orphans` dọn container giỏ hàng cũ khi áp dụng cấu hình mới.
+Backend tự tạo các bảng và nạp khuyến mãi mẫu khi khởi động. Để mở database trong container, chạy `docker compose exec postgres psql -U pocket -d pocket` rồi dùng `\dt` để xem bảng.
 
 ### Chạy trực tiếp bằng Python
 
 ```powershell
+docker compose up -d --wait postgres
 Set-Location back-end
 python -m pip install -r requirements.txt
+$env:DATABASE_URL = 'postgresql://pocket:pocket-dev@127.0.0.1:5433/pocket'
 python -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger. Khi chạy trực tiếp, hai file `auth.sqlite3` và `cart.sqlite3` nằm trong `back-end/data/`.
+Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger.
+
+### Kết nối Neon trên Vercel
+
+Đặt **Root Directory** của project FastAPI là `back-end`. Kết nối Neon và đặt `DATABASE_URL` trong biến môi trường của project backend. Dùng chuỗi kết nối pooled do Neon cung cấp. Frontend gọi API của backend qua HTTPS. Các file danh mục, chính sách và khuyến mãi nằm trong `back-end/data/source/` để đi cùng mã backend.
+
+### Chuyển dữ liệu từ SQLite
+
+Từ `back-end/`, đặt `DATABASE_URL` trỏ tới database PostgreSQL đích. Dừng ghi vào SQLite rồi chạy lệnh dưới đây với bản sao của file cũ.
+
+```powershell
+python migrate_sqlite.py --auth data/auth.sqlite3
+```
+
+Nếu có file giỏ hàng, thêm `--cart data/cart.sqlite3`. Script đọc SQLite ở chế độ chỉ đọc và yêu cầu các bảng đích tương ứng còn trống. Hai volume Docker cũ vẫn có thể chứa bản SQLite riêng nếu trước đây chạy qua Compose.
 
 ## Dữ liệu và luồng mua hàng
 
 - API nạp `products.json` và `variants.json` từ `back-end/data/source/output` lúc khởi động. Giao diện có ba mục phân trang dành cho điện thoại, phụ kiện và củ sạc. Củ sạc được lọc theo `accessory_type=charger`. Hình trên giao diện là minh họa.
 - Mục Chính sách đọc tài liệu Markdown từ `back-end/data/source/policies`. Nội dung là chính sách mẫu trong bộ dữ liệu.
-- Mục Khuyến mãi đọc `back-end/data/source/promotions_sample.sql`. Giao diện hiển thị thời gian và điều kiện theo dữ liệu nguồn. Khi đặt hàng, backend xác thực mã, phạm vi, giá trị đơn tối thiểu và số lượt sử dụng. Mỗi đơn áp dụng một ưu đãi. Nếu để trống mã, hệ thống chọn ưu đãi tự động đủ điều kiện có mức giảm cao nhất.
+- Backend nạp `back-end/data/source/promotions_sample.sql` vào PostgreSQL khi khởi động. Giao diện hiển thị thời gian và điều kiện theo dữ liệu nguồn. Khi đặt hàng, backend xác thực mã, phạm vi, giá trị đơn tối thiểu và số lượt sử dụng. Mỗi đơn áp dụng một ưu đãi. Nếu để trống mã, hệ thống chọn ưu đãi tự động đủ điều kiện có mức giảm cao nhất.
 - Người mua có thể tìm theo tên, lọc theo hãng, chọn phiên bản và chỉnh số lượng trong giỏ.
-- Sau khi đăng nhập thành công, website đưa người mua về trang chủ `/` và giữ giỏ hàng trong tab hiện tại. Trình duyệt lưu mã truy cập giỏ trong `sessionStorage`, còn backend lưu sản phẩm và số lượng trong SQLite. Giỏ được làm trống sau khi đặt hàng thành công. Phiên đăng nhập có hạn một giờ.
+- Sau khi đăng nhập thành công, website đưa người mua về trang chủ `/` và giữ giỏ hàng trong tab hiện tại. Trình duyệt lưu mã truy cập giỏ trong `sessionStorage`, còn backend lưu sản phẩm và số lượng trong PostgreSQL. Giỏ được làm trống sau khi đặt hàng thành công. Phiên đăng nhập có hạn một giờ.
 - Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng.
-- Backend kiểm tra tồn kho và tính tổng theo giá trong dữ liệu nguồn. Đơn COD mẫu được lưu vào SQLite. Hãy dùng thông tin nhận hàng giả khi thử.
-- Đơn hàng, lượt dùng ưu đãi và tài khoản mẫu được lưu trong SQLite. Ngày hiệu lực của ưu đãi được giữ theo dữ liệu mẫu.
+- Backend kiểm tra tồn kho và tính tổng theo giá trong dữ liệu nguồn. Đơn COD và lượt dùng ưu đãi được lưu vào PostgreSQL. Ngày hiệu lực của ưu đãi được giữ theo dữ liệu mẫu.
 
 | Phương thức | Đường dẫn |
 | --- | --- |

@@ -1,41 +1,17 @@
 import hashlib
-import os
 import secrets
-import sqlite3
 import time
-from contextlib import asynccontextmanager, closing
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-database = Path(os.getenv("AUTH_DATABASE", Path(__file__).resolve().parents[1] / "data" / "auth.sqlite3"))
+from database import connect
+
 bearer = HTTPBearer(auto_error=False)
 SessionToken = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
 SESSION_SECONDS = 3600
-
-
-@asynccontextmanager
-async def lifespan(app):
-    database.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(database)) as db, db:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS accounts (
-                id INTEGER PRIMARY KEY,
-                username TEXT UNIQUE NOT NULL,
-                display_name TEXT NOT NULL,
-                salt BLOB NOT NULL,
-                password_hash BLOB NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS sessions (
-                token_hash BLOB PRIMARY KEY,
-                account_id INTEGER NOT NULL REFERENCES accounts(id),
-                expires_at INTEGER NOT NULL
-            );
-        """)
-    yield
 
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
@@ -62,10 +38,10 @@ def token_digest(token: str) -> bytes:
 def register(body: Registration):
     salt = secrets.token_bytes(16)
     password_hash = hash_password(body.password, salt)
-    with closing(sqlite3.connect(database)) as db, db:
+    with connect() as db:
         result = db.execute(
             """INSERT INTO accounts (username, display_name, salt, password_hash)
-               VALUES (?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
+               VALUES (%s, %s, %s, %s) ON CONFLICT(username) DO NOTHING""",
             (body.username.lower(), body.display_name.strip(), salt, password_hash),
         )
         if result.rowcount == 0:
@@ -75,9 +51,9 @@ def register(body: Registration):
 
 @router.post("/login")
 def login(body: Login, response: Response):
-    with closing(sqlite3.connect(database)) as db, db:
+    with connect() as db:
         account = db.execute(
-            "SELECT id, salt, password_hash FROM accounts WHERE username = ?",
+            "SELECT id, salt, password_hash FROM accounts WHERE username = %s",
             (body.username.lower(),),
         ).fetchone()
         salt = account[1] if account else bytes(16)
@@ -87,9 +63,9 @@ def login(body: Login, response: Response):
             raise HTTPException(401, "Invalid credentials")
         token = secrets.token_urlsafe(32)
         now = int(time.time())
-        db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+        db.execute("DELETE FROM sessions WHERE expires_at <= %s", (now,))
         db.execute(
-            "INSERT INTO sessions VALUES (?, ?, ?)",
+            "INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (%s, %s, %s)",
             (token_digest(token), account[0], now + SESSION_SECONDS),
         )
     response.headers["Cache-Control"] = "no-store"
@@ -99,17 +75,17 @@ def login(body: Login, response: Response):
 @router.post("/logout", status_code=204)
 def logout(token: SessionToken):
     if token:
-        with closing(sqlite3.connect(database)) as db, db:
-            db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_digest(token.credentials),))
+        with connect() as db:
+            db.execute("DELETE FROM sessions WHERE token_hash = %s", (token_digest(token.credentials),))
 
 
 def session(token: SessionToken):
     if token:
-        with closing(sqlite3.connect(database)) as db:
+        with connect() as db:
             account = db.execute(
                 """SELECT accounts.id, username, display_name
                    FROM accounts JOIN sessions ON accounts.id = sessions.account_id
-                   WHERE token_hash = ? AND expires_at > ?""",
+                   WHERE token_hash = %s AND expires_at > %s""",
                 (token_digest(token.credentials), int(time.time())),
             ).fetchone()
         if account:

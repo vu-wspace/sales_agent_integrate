@@ -1,8 +1,7 @@
 import json
 import os
-import sqlite3
 from collections import Counter, defaultdict
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -12,8 +11,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from auth_service.main import database, lifespan as auth_lifespan, router, session
+from auth_service.main import router, session
 from cart_service.main import router as cart_router
+from database import connect, initialize_schema
 from promotions import price_order, promotion_status, read_promotions
 
 backend_dir = Path(__file__).resolve().parent
@@ -36,45 +36,21 @@ def read_catalog():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with auth_lifespan(app):
-        app.state.products, app.state.variants = read_catalog()
-        app.state.promotions = read_promotions(data_dir / "promotions_sample.sql")
-        app.state.policies = {}
-        for path in sorted((data_dir / "policies").glob("*.md")):
-            markdown = path.read_text(encoding="utf-8-sig")
-            title = markdown.splitlines()[0].removeprefix("# ").strip()
-            app.state.policies[path.stem] = {"id": path.stem, "title": title, "markdown": markdown}
-        app.state.skus = {
-            variant["variant_id"]: variant
-            for group in app.state.variants.values()
-            for variant in group
-        }
-        with closing(sqlite3.connect(database)) as db, db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS shop_orders (
-                    id TEXT PRIMARY KEY, account_id INTEGER NOT NULL,
-                    recipient TEXT NOT NULL, phone TEXT NOT NULL, address TEXT NOT NULL,
-                    total INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    email TEXT
-                );
-                CREATE TABLE IF NOT EXISTS shop_order_items (
-                    order_id TEXT NOT NULL REFERENCES shop_orders(id),
-                    variant_id TEXT NOT NULL, quantity INTEGER NOT NULL,
-                    unit_price INTEGER NOT NULL, PRIMARY KEY (order_id, variant_id)
-                );
-                CREATE INDEX IF NOT EXISTS shop_items_variant ON shop_order_items(variant_id);
-                CREATE TABLE IF NOT EXISTS shop_order_promotions (
-                    order_id TEXT PRIMARY KEY REFERENCES shop_orders(id),
-                    account_id INTEGER NOT NULL, promo_id TEXT,
-                    requested_code TEXT, description TEXT, discount INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS shop_promotions_usage ON shop_order_promotions(promo_id, account_id);
-            """)
-            db.execute("BEGIN IMMEDIATE")
-            columns = {column[1] for column in db.execute("PRAGMA table_info(shop_orders)")}
-            if "email" not in columns:
-                db.execute("ALTER TABLE shop_orders ADD COLUMN email TEXT")
-        yield
+    app.state.products, app.state.variants = read_catalog()
+    app.state.policies = {}
+    for path in sorted((data_dir / "policies").glob("*.md")):
+        markdown = path.read_text(encoding="utf-8-sig")
+        title = markdown.splitlines()[0].removeprefix("# ").strip()
+        app.state.policies[path.stem] = {"id": path.stem, "title": title, "markdown": markdown}
+    app.state.skus = {
+        variant["variant_id"]: variant
+        for group in app.state.variants.values()
+        for variant in group
+    }
+    with connect() as db:
+        initialize_schema(db)
+        app.state.promotions = read_promotions(db, data_dir / "promotions_sample.sql")
+    yield
 
 
 app = FastAPI(title="Pocket Store API", lifespan=lifespan)
@@ -120,7 +96,7 @@ def me(customer: Customer, response: Response):
 
 @app.get("/api/products", tags=["Catalog"])
 def products(request: Request, response: Response, category: Literal["phone", "accessory", "charger", "all"] = "phone"):
-    with closing(sqlite3.connect(database)) as db:
+    with connect() as db:
         sold = sold_quantities(db)
     response.headers["Cache-Control"] = "no-store"
     return [
@@ -182,8 +158,8 @@ def order_price(db, request, quantities, account_id, code):
 
 @app.post("/api/orders/quote", tags=["Orders"])
 def quote(body: Quote, customer: Customer, request: Request):
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute("BEGIN")
+    with connect() as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         quantities = checked_quantities(db, request, body.items)
         return order_price(db, request, quantities, customer["id"], (body.promo_code or "").strip().upper())
 
@@ -193,10 +169,11 @@ def order(body: Checkout, customer: Customer, request: Request):
     order_id = str(body.order_id)
     code = (body.promo_code or "").strip().upper()
 
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    with connect() as db:
+        # Serialize checkouts so stock and promotion budgets cannot be overspent.
+        db.execute("LOCK TABLE shop_orders IN SHARE ROW EXCLUSIVE MODE")
         existing = db.execute(
-            "SELECT account_id, recipient, phone, address, email, total FROM shop_orders WHERE id = ?",
+            "SELECT account_id, recipient, phone, address, email, total FROM shop_orders WHERE id = %s",
             (order_id,),
         ).fetchone()
         if existing:
@@ -204,11 +181,11 @@ def order(body: Checkout, customer: Customer, request: Request):
             for item in body.items:
                 quantities[item.variant_id] += item.quantity
             existing_items = dict(db.execute(
-                "SELECT variant_id, quantity FROM shop_order_items WHERE order_id = ?", (order_id,)
+                "SELECT variant_id, quantity FROM shop_order_items WHERE order_id = %s", (order_id,)
             ))
             discount, saved_code, promo_id, description = db.execute(
                 """SELECT discount, requested_code, promo_id, description
-                   FROM shop_order_promotions WHERE order_id = ?""",
+                   FROM shop_order_promotions WHERE order_id = %s""",
                 (order_id,),
             ).fetchone() or (0, None, None, None)
             if (existing[:5] != (customer["id"], body.recipient, body.phone, body.address, body.email)
@@ -227,15 +204,19 @@ def order(body: Checkout, customer: Customer, request: Request):
         ]
         db.execute(
             """INSERT INTO shop_orders (id, account_id, recipient, phone, address, email, total)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
             (order_id, customer["id"], body.recipient, body.phone, body.address, body.email, price["total"]),
         )
-        db.executemany("INSERT INTO shop_order_items VALUES (?, ?, ?, ?)", lines)
+        with db.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price) VALUES (%s, %s, %s, %s)",
+                lines,
+            )
         if price["promo_id"] or code:
             db.execute(
                 """INSERT INTO shop_order_promotions
                    (order_id, account_id, promo_id, requested_code, description, discount)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
                 (order_id, customer["id"], price["promo_id"], code, price["promotion"], price["discount"]),
             )
     return {"order_id": order_id, **price}
