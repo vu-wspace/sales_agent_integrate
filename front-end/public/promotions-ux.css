@@ -1,0 +1,129 @@
+/* promotions-ux.css — đi kèm promotions-ux.js. Dùng biến màu sẵn có trong style.css. */
+
+.promo-hint {
+  margin: 6px 0 0;
+  font-size: 0.92rem;
+  color: var(--muted, #625b73);
+}
+
+.promotion-card { position: relative; }
+
+/* Mức giảm + trần giảm */
+.promotion-card .discount .promo-cap {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--muted, #625b73);
+}
+
+/* Nút sao chép mã */
+.promo-code {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 4px 4px 10px;
+  border: 1px dashed var(--accent, #5332bc);
+  border-radius: 8px;
+  background: var(--tint, #f4efff);
+  color: var(--accent-dark, #422499);
+  font: inherit;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.promo-code code {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+.promo-code .promo-copy {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--accent, #5332bc);
+  color: #fff;
+  font-size: .8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.promo-code:hover { background: var(--tint-strong, #eee8ff); }
+.promo-code:focus-visible { outline: 3px solid var(--accent, #5332bc); outline-offset: 2px; }
+.promo-code.is-copied { border-style: solid; border-color: #17643a; }
+.promo-code.is-copied .promo-copy { background: #17643a; }
+
+/* Badge "Tự động áp dụng" — đứng đúng vị trí của mã */
+.promotion-card .promo-auto {
+  align-self: flex-start;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--tint, #f4efff);
+  color: var(--accent-dark, #422499);
+  font-size: .9rem;
+  font-weight: 700;
+}
+
+/* Danh sách điều kiện */
+.promo-conds {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+.promo-conds p { margin: 0; color: var(--muted, #625b73); }
+.promo-conds .promo-dates { color: var(--ink, #201a35); font-weight: 600; }
+
+/* Chân thẻ: luôn dính đáy, trạng thái trái – nút mua phải */
+.promo-foot {
+  margin-top: auto;
+  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.promo-foot .promo-status {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #e3f5ea;
+  color: #17643a;
+  font-size: .85rem;
+  font-weight: 700;
+}
+.promotion-card.is-expired .promo-status { background: #ecebf0; color: #5b5668; }
+.promo-cta {
+  font-weight: 700;
+  color: var(--accent, #5332bc);
+  text-decoration: none;
+  padding: 6px 2px;
+}
+.promo-cta:hover { text-decoration: underline; }
+.promo-cta:focus-visible { outline: 3px solid var(--accent, #5332bc); outline-offset: 2px; border-radius: 4px; }
+
+/* Sắp hết hạn */
+.promotion-card.is-soon { border-color: #f0b35a; box-shadow: 0 0 0 1px #f0b35a inset; }
+.promotion-card.is-soon .promo-status { background: #fff1db; color: #8a4b00; }
+
+/* Đã hết hạn: mờ, mã gạch ngang, không bấm được */
+.promotion-card.is-expired { background: var(--paper, #faf9fc); }
+.promotion-card.is-expired > :not(.promo-foot) { opacity: .55; }
+.promotion-card.is-expired .discount { color: var(--muted, #625b73); }
+.promotion-card code.promo-code-dead {
+  align-self: flex-start;
+  text-decoration: line-through;
+  color: var(--muted, #625b73);
+  border-color: var(--line, #e5dfef);
+  background: transparent;
+}
+
+.promo-sr-only {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
