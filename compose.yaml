@@ -30,6 +30,39 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  agent:
+    build: ./agent
+    env_file:
+      - path: .env  # LLM / Tavily API keys and PII_KEY, see .env.example
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://pocket:pocket-dev@postgres:5432/pocket}
+      QDRANT_URL: http://qdrant:6333
+      ROUTER9_BASE_URL: ${ROUTER9_BASE_URL:-http://host.docker.internal:20128/v1}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      MAIL_FROM: ${MAIL_FROM:-Pocket <no-reply@pocket.test>}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # config.py reads policies and orders.sql from /app/data_schema
+      - ./back-end/data/source:/app/data_schema:ro
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      back-end:
+        condition: service_healthy  # creates and seeds products/variants, which the agent reads
+      qdrant:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 300s  # first start downloads the embedding model
+  qdrant:
+    image: qdrant/qdrant
+    volumes:
+      - qdrant_data:/qdrant/storage
   mailpit:
     image: axllent/mailpit
     ports:
@@ -52,3 +85,5 @@ services:
       retries: 10
 volumes:
   postgres_data:
+  qdrant_data:
+  hf_cache:

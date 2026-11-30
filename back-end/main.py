@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from auth_service.main import router, session
 from catalog import read_catalog, seed_catalog
 from cart_service.main import router as cart_router
-from database import connect, initialize_schema
+from database import apply_shop_sales, connect, initialize_schema
 from mailer import send_confirmation
 from promotions import price_order, promotion_status, read_promotions
 
@@ -34,6 +34,7 @@ async def lifespan(app: FastAPI):
     with connect() as db:
         initialize_schema(db)
         seed_catalog(db, catalog_dir)
+        apply_shop_sales(db)
         app.state.promotions = read_promotions(db, data_dir / "promotions_sample.sql")
     yield
 
@@ -62,12 +63,6 @@ class Checkout(Quote):
     expected_total: int | None = Field(default=None, ge=0)
 
 
-def sold_quantities(db):
-    return dict(db.execute(
-        "SELECT variant_id, SUM(quantity) FROM shop_order_items GROUP BY variant_id"
-    ))
-
-
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -84,7 +79,6 @@ def products(response: Response, category: Literal["phone", "accessory", "charge
     with connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         catalog, variants = read_catalog(db)
-        sold = sold_quantities(db)
     response.headers["Cache-Control"] = "no-store"
     return [
         {
@@ -93,10 +87,7 @@ def products(response: Response, category: Literal["phone", "accessory", "charge
             "brand": product["brand"],
             "category": product["category"],
             "accessory_type": product["accessory_type"],
-            "variants": [
-                {**v, "stock": max(0, v["stock"] - sold.get(v["variant_id"], 0))}
-                for v in variants[product["product_id"]]
-            ],
+            "variants": variants[product["product_id"]],
         }
         for product in catalog.values()
         if category == "all" or category == product["category"]
@@ -130,12 +121,11 @@ def prepare_order(db, promotions, items, account_id, code):
         quantities[item.variant_id] += item.quantity
     catalog, variants = read_catalog(db, list(quantities))
     skus = {variant["variant_id"]: variant for group in variants.values() for variant in group}
-    sold = sold_quantities(db)
     for sku, quantity in quantities.items():
         variant = skus.get(sku)
         if variant is None:
             raise HTTPException(422, "Unknown variant")
-        if quantity > 20 or quantity > variant["stock"] - sold.get(sku, 0):
+        if quantity > 20 or quantity > variant["stock"]:
             raise HTTPException(409, "Insufficient stock")
     price = price_order(db, promotions, skus, catalog, quantities, account_id, code)
     return quantities, skus, price, catalog
@@ -195,9 +185,17 @@ def order(body: Checkout, customer: Customer, request: Request, background: Back
         )
         with db.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price) VALUES (%s, %s, %s, %s)",
+                """INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price, stock_applied)
+                   VALUES (%s, %s, %s, %s, true)""",
                 lines,
             )
+        # variants.stock is shared with the sales agent, which can sell between our check above and here
+        for sku, quantity in quantities.items():
+            if db.execute(
+                "UPDATE public.variants SET stock = stock - %s WHERE variant_id = %s AND stock >= %s",
+                (quantity, sku, quantity),
+            ).rowcount == 0:
+                raise HTTPException(409, "Insufficient stock")
         if price["promo_id"] or code:
             db.execute(
                 """INSERT INTO shop_order_promotions

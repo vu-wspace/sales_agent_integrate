@@ -15,6 +15,8 @@ from phone_sales.textnorm import clean_answer, keep_name
 
 log = logging.getLogger(__name__)
 SCHEMA = ROOT / 'data_schema' / 'orders.sql'
+# Same file the website loads into pocket_promotions, so chat and site list the same promotions (upsert by promo_id)
+SAMPLE_PROMOTIONS = ROOT / 'data_schema' / 'promotions_sample.sql'
 
 FULFILLMENT = {'delivery': 'Giao tận nơi', 'pickup': 'Nhận tại cửa hàng'}
 PAYMENT = {'cod': 'Thanh toán khi nhận hàng', 'bank_transfer': 'Chuyển khoản', 'installment': 'Trả góp'}
@@ -44,6 +46,8 @@ def ensure_tables() -> int:
     Trả về số dòng vừa mã hóa."""
     with _connect() as conn:
         conn.execute(SCHEMA.read_text(encoding='utf-8'))
+        if SAMPLE_PROMOTIONS.exists():
+            conn.execute(SAMPLE_PROMOTIONS.read_text(encoding='utf-8-sig'))
         return encrypt_existing(conn)
 
 def encrypt_existing(conn) -> int:

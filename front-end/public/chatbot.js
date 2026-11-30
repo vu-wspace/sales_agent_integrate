@@ -83,12 +83,151 @@ function addChatMessage(text, user = false, linkText, href) {
   }
   chatMessages.append(bubble);
   chatMessages.scrollTop = chatMessages.scrollHeight;
+  return bubble;
 }
 
-function sendChatMessage(text) {
+// Text, **bold** and http(s) links (bare or [text](url)) built as DOM nodes, so agent output cannot inject HTML.
+// Ported from agent/static/index.html (renderInline / appendLinked).
+function appendInline(parent, text) {
+  text.split(/\*\*(.+?)\*\*/g).forEach((part, index) => {
+    part = part.replaceAll("**", "");
+    if (!part) return;
+    const target = index % 2 ? parent.appendChild(document.createElement("strong")) : parent;
+    const link = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+    let last = 0;
+    for (let match; (match = link.exec(part));) {
+      target.append(part.slice(last, match.index));
+      const a = document.createElement("a");
+      a.href = match[2] || match[3];
+      a.textContent = match[1] || match[3];
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      target.append(a);
+      last = link.lastIndex;
+    }
+    target.append(part.slice(last));
+  });
+}
+
+// The agent answers in light markdown (agent/prompts.py rule 11b): paragraphs, "- " / "1. " lists, bold, links.
+// Re-rendered on every streamed token, so it replaces the bubble's content.
+function renderAgentMessage(bubble, text) {
+  bubble.replaceChildren();
+  let paragraph = [];
+  let list = null;
+  const flush = () => {
+    const joined = paragraph.join("\n").trim();
+    paragraph = [];
+    if (!joined) return;
+    const p = bubble.appendChild(document.createElement("p"));
+    appendInline(p, joined);
+  };
+  for (const line of text.replace(/^#{1,6}\s+/gm, "").split("\n")) {
+    const item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);
+    if (item) {
+      flush();
+      const tag = item[1] ? "OL" : "UL";
+      if (list?.tagName !== tag) list = bubble.appendChild(document.createElement(tag));
+      appendInline(list.appendChild(document.createElement("li")), item[2]);
+    } else if (!line.trim()) {
+      if (!list) flush();
+    } else {
+      list = null;
+      paragraph.push(line);
+    }
+  }
+  flush();
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+// The agent's order form is not on this site: copy the agent's cart into the site cart (updateCart, app.js)
+// and open it, where checkout already exists.
+function addCheckoutButton(bubble, items) {
+  const button = bubble.appendChild(document.createElement("button"));
+  button.type = "button";
+  button.textContent = "Mở giỏ hàng để đặt";
+  button.addEventListener("click", async () => {
+    await updateCart((next) => {
+      for (const { variant_id, quantity } of items) {
+        next.set(variant_id, Math.min(20, Math.max(next.get(variant_id) || 0, quantity)));
+      }
+    });
+    setChatbotOpen(false, false);
+    document.querySelector("#open-cart").click();
+  });
+}
+
+let chatThreadId = null;
+let chatBusy = false;
+
+// Send the message as an HTTP POST and stream the agent's Server-Sent Events reply into `bubble`
+// (agent/api.py POST /chat/stream via nginx; EventSource cannot POST, so the body is read as a stream).
+// Events: start {thread_id}, status {text}, token {text}, reset, done {answer, cart, order_form...}, error {status, detail}.
+// Returns the done event, {answer} for an overload message or a reply cut off midway, or null to use the keyword replies.
+async function streamAgent(message, bubble) {
+  let text = "";
+  try {
+    const response = await fetch("/agent/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({ message, thread_id: chatThreadId }),
+    });
+    if (!response.ok || !response.body) return null;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop();  // last block may be incomplete
+      for (const block of blocks) {
+        const data = block.split("\n").filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart()).join("\n");
+        if (!data) continue;
+        const event = JSON.parse(data);
+        if (event.type === "start") chatThreadId = event.thread_id;
+        else if (event.type === "status" && !text) renderAgentMessage(bubble, event.text);
+        else if (event.type === "token") renderAgentMessage(bubble, (text += event.text));
+        else if (event.type === "reset") {  // text before a tool call was only a lead-in: drop it from view too
+          text = "";
+          renderAgentMessage(bubble, "Đang trả lời…");
+        }
+        else if (event.type === "done") return event;
+        // Overloaded: the agent's own "try again later" message. Other errors (e.g. bad API key) use the keyword replies.
+        else if (event.type === "error") return event.status === 429 ? { answer: event.detail } : null;
+      }
+    }
+  } catch {
+    // network error or malformed event: keep what already arrived, else fall back
+  }
+  return text ? { answer: text } : null;
+}
+
+function setChatBusy(busy) {
+  chatBusy = busy;
+  chatbot.querySelectorAll("#chatbot-form button, #chatbot-topics button").forEach((button) => {
+    button.disabled = busy;
+  });
+}
+
+async function sendChatMessage(text) {
   const message = text.trim();
-  if (!message) return;
+  if (!message || chatBusy) return;
   addChatMessage(message, true);
+  const bubble = addChatMessage("Đang trả lời…");
+  bubble.classList.add("md");
+  bubble.setAttribute("aria-busy", "true");  // screen readers wait for the finished answer, not every token
+  setChatBusy(true);
+  const reply = await streamAgent(message, bubble);
+  setChatBusy(false);
+  bubble.removeAttribute("aria-busy");
+  if (reply) {
+    renderAgentMessage(bubble, reply.answer);
+    if (reply.order_form && reply.cart?.length) addCheckoutButton(bubble, reply.cart);
+    return;
+  }
+  bubble.remove();
   const query = message
     .toLowerCase()
     .normalize("NFD")
@@ -139,6 +278,7 @@ chatMessages.addEventListener("click", (event) => {
 });
 chatForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (chatBusy) return;
   sendChatMessage(chatInput.value);
   chatInput.value = "";
   chatInput.focus();
