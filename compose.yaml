@@ -100,7 +100,9 @@ services:
       timeout: 5s
       retries: 20
   qdrant:
-    image: qdrant/qdrant
+    # Server must stay within 1 minor version of qdrant-client (1.15.1, capped <1.16 by langchain-qdrant 1.2.0).
+    # Only holds policy vectors, which the agent rebuilds from the back-end on start: safe to drop qdrant_data.
+    image: qdrant/qdrant:v1.16.3
     volumes:
       - qdrant_data:/qdrant/storage
     networks: [app]
