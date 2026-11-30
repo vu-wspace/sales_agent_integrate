@@ -17,6 +17,7 @@ let page = 1;
 let catalogReady = false;
 let quoteBusy = false;
 let cartQuote = null;
+let cartOrderConfirmed = false;
 let noticeTimer;
 let pendingOrder;
 let ordering = false;
@@ -488,8 +489,8 @@ function renderCart() {
   }
   const empty = list.childElementCount === 0;
   $("#cart-table").hidden = empty;
-  $("#cart-empty").hidden = !empty;
-  $("#cart-empty").textContent = cartBusy ? "Đang tải giỏ hàng…" : "Giỏ hàng đang trống.";
+  $("#cart-empty").hidden = !empty || cartOrderConfirmed;
+  $("#cart-empty").textContent = cartOrderConfirmed ? "" : cartBusy ? "Đang tải giỏ hàng…" : "Giỏ hàng đang trống.";
   const discount = cartQuote?.subtotal === total ? cartQuote.discount : 0;
   $("#cart-subtotal-row").hidden = !discount;
   $("#cart-discount-row").hidden = !discount;
@@ -505,6 +506,7 @@ function renderCart() {
 
 $("#open-cart").addEventListener("click", () => {
   cartQuote = null;
+  cartOrderConfirmed = false;
   $("#cart-status").textContent = "";
   $("#quote").textContent = "";
   renderCart();
@@ -592,6 +594,7 @@ checkout.addEventListener("submit", async (event) => {
       ...details, items, order_id: pendingOrder.id, expected_total: pendingOrder.total,
     });
     confirmed = true;
+    cartOrderConfirmed = true;
     pendingOrder = null;
     try {
       await writeCart(new Map());
