@@ -49,7 +49,7 @@ Nếu có file giỏ hàng, thêm `--cart data/cart.sqlite3`. Script đọc SQLi
 
 ## Dữ liệu và luồng mua hàng
 
-- API nạp `products.json` và `variants.json` từ `back-end/data/source/output` lúc khởi động. Giao diện có ba mục phân trang dành cho điện thoại, phụ kiện và củ sạc. Củ sạc được lọc theo `accessory_type=charger`. Hình trên giao diện là minh họa.
+- Danh mục nằm trong PostgreSQL, ở các bảng `products`, `variants` và `compatibility`. Backend nạp ba file JSON từ `back-end/data/source/output` khi bảng `products` trống. API lấy giá và tồn kho từ PostgreSQL. Điện thoại nằm trong `products` với `category = 'phone'`. Củ sạc được lọc theo `accessory_type=charger`. Hình trên giao diện là minh họa.
 - Mục Chính sách đọc tài liệu Markdown từ `back-end/data/source/policies`. Nội dung là chính sách mẫu trong bộ dữ liệu.
 - Backend nạp `back-end/data/source/promotions_sample.sql` vào PostgreSQL khi khởi động. Giao diện hiển thị thời gian và điều kiện theo dữ liệu nguồn. Khi đặt hàng, backend xác thực mã, phạm vi, giá trị đơn tối thiểu và số lượt sử dụng. Mỗi đơn áp dụng một ưu đãi. Nếu để trống mã, hệ thống chọn ưu đãi tự động đủ điều kiện có mức giảm cao nhất.
 - Người mua có thể tìm theo tên, lọc theo hãng, chọn phiên bản và chỉnh số lượng trong giỏ.

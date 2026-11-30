@@ -1,6 +1,5 @@
-import json
 import os
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from auth_service.main import router, session
+from catalog import read_catalog, seed_catalog
 from cart_service.main import router as cart_router
 from database import connect, initialize_schema
 from promotions import price_order, promotion_status, read_promotions
@@ -23,32 +23,16 @@ Customer = Annotated[dict, Depends(session)]
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-def read_catalog():
-    products = json.loads((catalog_dir / "products.json").read_text(encoding="utf-8-sig"))
-    variants = json.loads((catalog_dir / "variants.json").read_text(encoding="utf-8-sig"))
-    catalog = {p["product_id"]: p for p in products if p["category"] in {"phone", "accessory"}}
-    by_product = defaultdict(list)
-    for variant in variants:
-        if variant["product_id"] in catalog:
-            by_product[variant["product_id"]].append(variant)
-    return catalog, by_product
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.products, app.state.variants = read_catalog()
     app.state.policies = {}
     for path in sorted((data_dir / "policies").glob("*.md")):
         markdown = path.read_text(encoding="utf-8-sig")
         title = markdown.splitlines()[0].removeprefix("# ").strip()
         app.state.policies[path.stem] = {"id": path.stem, "title": title, "markdown": markdown}
-    app.state.skus = {
-        variant["variant_id"]: variant
-        for group in app.state.variants.values()
-        for variant in group
-    }
     with connect() as db:
         initialize_schema(db)
+        seed_catalog(db, catalog_dir)
         app.state.promotions = read_promotions(db, data_dir / "promotions_sample.sql")
     yield
 
@@ -95,8 +79,10 @@ def me(customer: Customer, response: Response):
 
 
 @app.get("/api/products", tags=["Catalog"])
-def products(request: Request, response: Response, category: Literal["phone", "accessory", "charger", "all"] = "phone"):
+def products(response: Response, category: Literal["phone", "accessory", "charger", "all"] = "phone"):
     with connect() as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        catalog, variants = read_catalog(db)
         sold = sold_quantities(db)
     response.headers["Cache-Control"] = "no-store"
     return [
@@ -105,15 +91,15 @@ def products(request: Request, response: Response, category: Literal["phone", "a
             "name": product["name"],
             "brand": product["brand"],
             "category": product["category"],
-            "accessory_type": product["attributes"].get("accessory_type"),
+            "accessory_type": product["accessory_type"],
             "variants": [
                 {**v, "stock": max(0, v["stock"] - sold.get(v["variant_id"], 0))}
-                for v in request.app.state.variants[product["product_id"]]
+                for v in variants[product["product_id"]]
             ],
         }
-        for product in request.app.state.products.values()
+        for product in catalog.values()
         if category == "all" or category == product["category"]
-        or (category == "charger" and product["attributes"].get("accessory_type") == "charger")
+        or (category == "charger" and product["accessory_type"] == "charger")
     ]
 
 
@@ -137,31 +123,31 @@ def promotions(request: Request, response: Response):
     return [{**promo, "status": promotion_status(promo, now)} for promo in request.app.state.promotions]
 
 
-def checked_quantities(db, request, items):
+def prepare_order(db, promotions, items, account_id, code):
     quantities = Counter()
     for item in items:
         quantities[item.variant_id] += item.quantity
+    catalog, variants = read_catalog(db, list(quantities))
+    skus = {variant["variant_id"]: variant for group in variants.values() for variant in group}
     sold = sold_quantities(db)
     for sku, quantity in quantities.items():
-        variant = request.app.state.skus.get(sku)
+        variant = skus.get(sku)
         if variant is None:
             raise HTTPException(422, "Unknown variant")
         if quantity > 20 or quantity > variant["stock"] - sold.get(sku, 0):
             raise HTTPException(409, "Insufficient stock")
-    return quantities
-
-
-def order_price(db, request, quantities, account_id, code):
-    state = request.app.state
-    return price_order(db, state.promotions, state.skus, state.products, quantities, account_id, code)
+    price = price_order(db, promotions, skus, catalog, quantities, account_id, code)
+    return quantities, skus, price
 
 
 @app.post("/api/orders/quote", tags=["Orders"])
 def quote(body: Quote, customer: Customer, request: Request):
     with connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        quantities = checked_quantities(db, request, body.items)
-        return order_price(db, request, quantities, customer["id"], (body.promo_code or "").strip().upper())
+        _, _, price = prepare_order(
+            db, request.app.state.promotions, body.items, customer["id"], (body.promo_code or "").strip().upper()
+        )
+        return price
 
 
 @app.post("/api/orders", status_code=201, tags=["Orders"])
@@ -194,12 +180,11 @@ def order(body: Checkout, customer: Customer, request: Request):
             return {"order_id": order_id, "total": existing[5], "subtotal": existing[5] + discount,
                     "discount": discount, "promo_id": promo_id, "promotion": description}
 
-        quantities = checked_quantities(db, request, body.items)
-        price = order_price(db, request, quantities, customer["id"], code)
+        quantities, skus, price = prepare_order(db, request.app.state.promotions, body.items, customer["id"], code)
         if body.expected_total is not None and body.expected_total != price["total"]:
             raise HTTPException(409, "price_changed")
         lines = [
-            (order_id, sku, quantity, request.app.state.skus[sku]["price"])
+            (order_id, sku, quantity, skus[sku]["price"])
             for sku, quantity in quantities.items()
         ]
         db.execute(

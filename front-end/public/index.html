@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Khám phá iPhone và Samsung Galaxy tại Pocket.">
   <title>Pocket — Cửa hàng điện thoại</title>
-  <link rel="stylesheet" href="/style.css?v=checkout-email">
-  <script src="/app.js?v=cart-confirmation" defer></script>
+  <link rel="stylesheet" href="/style.css?v=pocket-refresh">
+  <script src="/app.js?v=pocket-refresh" defer></script>
   <script src="/chatbot.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Đến nội dung chính</a>
   <header class="site-header">
     <div class="wrap nav">
       <a href="/" class="logo"><span aria-hidden="true">P</span>Pocket<span class="logo-dot">.</span></a>
@@ -31,7 +32,7 @@
       </ul>
     </nav>
   </div>
-  <main class="wrap">
+  <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero" id="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
         <h1 id="hero-title">Tìm chiếc điện thoại <em>của bạn.</em></h1>
@@ -47,9 +48,18 @@
     <section class="catalog" id="catalog" aria-labelledby="catalog-title">
       <div class="catalog-heading">
         <div><h2 id="catalog-title">Điện thoại</h2><p id="catalog-status" role="status">Đang tải sản phẩm…</p></div>
-        <input type="search" id="search" aria-label="Tìm sản phẩm" placeholder="Tìm theo tên sản phẩm…">
+        <div class="catalog-tools">
+          <input type="search" id="search" aria-label="Tìm sản phẩm" placeholder="Tìm theo tên sản phẩm…">
+          <select id="catalog-sort" aria-label="Sắp xếp sản phẩm">
+            <option value="">Mặc định</option>
+            <option value="price-asc">Giá thấp đến cao</option>
+            <option value="price-desc">Giá cao đến thấp</option>
+          </select>
+        </div>
       </div>
       <ul id="brand" class="brand-list" aria-label="Lọc theo thương hiệu" hidden></ul>
+      <button id="clear-catalog-filters" class="quiet" type="button" hidden>Xóa bộ lọc</button>
+      <button id="retry-catalog" class="quiet" type="button" hidden>Thử tải lại</button>
       <div class="grid" id="products"></div>
       <nav class="pagination" aria-label="Phân trang sản phẩm" id="pagination" hidden>
         <button type="button" class="quiet" id="prev-page">Trang trước</button>
@@ -106,7 +116,13 @@
       <form id="credentials">
         <label id="name-field" hidden>Tên hiển thị<input name="display_name" autocomplete="name" maxlength="60"></label>
         <label>Tên đăng nhập<input name="username" autocomplete="username" pattern="[a-zA-Z0-9_]{3,32}" required><small>3–32 chữ cái, chữ số hoặc dấu gạch dưới.</small></label>
-        <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
+        <div class="password-field">
+          <label for="account-password">Mật khẩu</label>
+          <div class="password-control">
+            <input id="account-password" name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required>
+            <button id="toggle-password" class="quiet" type="button" aria-controls="account-password">Hiện</button>
+          </div>
+        </div>
         <button id="auth-submit" class="button" type="submit">Đăng nhập</button>
         <button id="switch-mode" class="quiet" type="button">Tạo tài khoản</button>
       </form>
@@ -121,7 +137,18 @@
       <button type="button" class="close" aria-label="Đóng giỏ hàng"></button>
     </div>
     <div class="dialog-body">
+      <section id="order-confirmation" class="order-confirmation" aria-labelledby="order-confirmation-title" hidden>
+        <h3 id="order-confirmation-title" tabindex="-1">Đặt hàng thành công</h3>
+        <dl>
+          <dt>Mã đơn</dt><dd id="confirmation-id"></dd>
+          <dt id="confirmation-discount-label" hidden>Giảm giá</dt><dd id="confirmation-discount" hidden></dd>
+          <dt>Tổng thanh toán</dt><dd id="confirmation-total"></dd>
+          <dt>Thanh toán</dt><dd>Khi nhận hàng (COD)</dd>
+        </dl>
+        <button id="continue-shopping" class="button" type="button">Tiếp tục mua sắm</button>
+      </section>
       <p id="cart-empty" role="status">Giỏ hàng đang trống.</p>
+      <a id="browse-from-cart" class="button" href="#dien-thoai" hidden>Xem điện thoại</a>
       <table id="cart-table" class="cart-table" aria-label="Tóm tắt đơn hàng" hidden>
         <thead>
           <tr><th scope="col">Sản phẩm</th><th scope="col">SL</th><th scope="col">Thành tiền</th><th scope="col" aria-label="Thao tác"></th></tr>

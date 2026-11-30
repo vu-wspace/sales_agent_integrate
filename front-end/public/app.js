@@ -72,9 +72,17 @@ function renderAccount() {
   $("#name-field").hidden = !registering;
   credentials.elements.display_name.required = registering;
   credentials.elements.password.autocomplete = registering ? "new-password" : "current-password";
+  setPasswordVisible(false);
   $("#auth-submit").textContent = registering ? "Tạo tài khoản" : "Đăng nhập";
   $("#switch-mode").textContent = registering ? "Quay lại đăng nhập" : "Tạo tài khoản";
   $("#auth-status").textContent = "";
+}
+
+function setPasswordVisible(visible) {
+  credentials.elements.password.type = visible ? "text" : "password";
+  const button = $("#toggle-password");
+  button.textContent = visible ? "Ẩn" : "Hiện";
+  button.setAttribute("aria-label", visible ? "Ẩn mật khẩu" : "Hiện mật khẩu");
 }
 
 function openAccount() {
@@ -105,6 +113,7 @@ for (const dialog of [accountDialog, cartDialog]) {
   dialog.addEventListener("close", () => { startedOnBackdrop = false; });
 }
 $("#account").addEventListener("click", openAccount);
+$("#toggle-password").addEventListener("click", () => setPasswordVisible(credentials.elements.password.type === "password"));
 $("#switch-mode").addEventListener("click", () => {
   registering = !registering;
   renderAccount();
@@ -194,7 +203,7 @@ function variantLabel(variant) {
   return [variant.storage, variant.color].filter(Boolean).join(" · ") || variant.variant_id;
 }
 
-function configureVariantPicker(card, product, onChange) {
+function configureVariantPicker(card, product, onChange, preferredVariant) {
   const select = card.querySelector(".product-variant select");
   const storageField = card.querySelector(".product-storage");
   const storageSelect = storageField.querySelector("select");
@@ -207,7 +216,7 @@ function configureVariantPicker(card, product, onChange) {
   if (!splitStorage) {
     select.append(...variants.map((variant) =>
       new Option(variantLabel(variant) + stockSuffix(variant.stock), variant.variant_id)));
-    const available = variants.find((variant) => variant.stock > 0);
+    const available = preferredVariant ?? variants.find((variant) => variant.stock > 0);
     if (available) select.value = available.variant_id;
     return;
   }
@@ -237,33 +246,57 @@ function configureVariantPicker(card, product, onChange) {
   const inStock = (options) => options.some((variant) => variant.stock > 0);
   storageSelect.append(...ordered.map(([key, group]) =>
     new Option(key + stockSuffix(inStock(group.options)), key)));
-  storageSelect.value = (ordered.find(([, group]) => inStock(group.options)) ?? ordered[0])[0];
+  const initialGroup = ordered.find(([, group]) => group.options.includes(preferredVariant))
+    ?? ordered.find(([, group]) => inStock(group.options)) ?? ordered[0];
+  storageSelect.value = initialGroup[0];
 
-  function updateColors() {
+  function updateColors(preferred = null) {
     const previousColor = variants.find((variant) => variant.variant_id === select.value)?.color;
     const group = groups.get(storageSelect.value);
     storageSelect.title = storageSelect.value;
     storageValue.textContent = group.storage;
     const options = [...group.options].sort((a, b) => (a.color || "").localeCompare(b.color || "", "vi"));
-    const chosen = options.find((variant) => variant.stock > 0 && variant.color === previousColor)
+    const chosen = preferred ?? options.find((variant) => variant.stock > 0 && variant.color === previousColor)
       ?? options.find((variant) => variant.stock > 0) ?? options[0];
     select.replaceChildren(...options.map((variant) =>
       new Option((variant.color || variant.variant_id) + stockSuffix(variant.stock), variant.variant_id)));
     select.value = chosen.variant_id;
   }
-  updateColors();
+  updateColors(preferredVariant);
   storageSelect.addEventListener("change", () => {
     updateColors();
     onChange();
   });
 }
 
+function normalizeSearch(value) {
+  return value.toLocaleLowerCase("vi").normalize("NFD").replace(/\p{M}/gu, "").replaceAll("đ", "d").trim();
+}
+
+function lowestAvailableVariant(product) {
+  return product.variants.reduce((lowest, variant) =>
+    variant.stock > 0 && (!lowest || variant.price < lowest.price) ? variant : lowest, null);
+}
+
 function renderProducts() {
-  const search = $("#search").value.trim().toLocaleLowerCase("vi");
+  const search = normalizeSearch($("#search").value);
   const matches = sectionProducts().filter((product) =>
     (!brand || product.brand === brand) &&
-    `${product.name} ${product.brand}`.toLocaleLowerCase("vi").includes(search)
+    normalizeSearch(`${product.name} ${product.brand}`).includes(search)
   );
+  const sort = $("#catalog-sort").value;
+  const sortedVariants = new Map();
+  if (sort) {
+    const direction = sort === "price-desc" ? -1 : 1;
+    for (const product of matches) sortedVariants.set(product, lowestAvailableVariant(product));
+    matches.sort((a, b) => {
+      const first = sortedVariants.get(a);
+      const second = sortedVariants.get(b);
+      if (!first) return second ? 1 : 0;
+      if (!second) return -1;
+      return (first.price - second.price) * direction;
+    });
+  }
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   page = Math.min(page, pages);
   $("#pagination").hidden = pages === 1;
@@ -271,6 +304,7 @@ function renderProducts() {
   $("#prev-page").disabled = page === 1;
   $("#next-page").disabled = page === pages;
   $("#catalog-status").textContent = matches.length ? `${matches.length} sản phẩm` : "Không tìm thấy sản phẩm.";
+  $("#clear-catalog-filters").hidden = Boolean(matches.length || (!brand && !search));
   catalog.replaceChildren();
   for (const product of matches.slice((page - 1) * pageSize, page * pageSize)) {
     const card = $("#product-template").content.cloneNode(true);
@@ -289,24 +323,30 @@ function renderProducts() {
       art.replaceChildren(shape);
     }
     add.setAttribute("aria-label", `Thêm ${product.name} vào giỏ`);
+    let adding = false;
     function showVariant() {
       const variant = variants.get(select.value);
       price.textContent = variant ? money.format(variant.price) : "Chưa có giá";
-      add.disabled = !variant?.stock;
-      add.textContent = variant?.stock ? "Thêm vào giỏ" : variant ? "Hết hàng" : "Chưa mở bán";
+      add.disabled = adding || !variant?.stock;
+      add.textContent = adding ? "Đang thêm…" : variant?.stock ? "Thêm vào giỏ" : variant ? "Hết hàng" : "Chưa mở bán";
     }
-    configureVariantPicker(card, product, showVariant);
-    add.addEventListener("click", () => {
+    configureVariantPicker(card, product, showVariant, sortedVariants.get(product));
+    add.addEventListener("click", async () => {
       const variant = variants.get(select.value);
-      if (!variant?.stock) return;
-      updateCart((next) => {
-        const quantity = next.get(variant.variant_id) ?? 0;
-        if (quantity >= Math.min(variant.stock, 20)) {
-          return "Đã đạt số lượng có thể đặt cho phiên bản này.";
-        }
-        if (!quantity && next.size >= 50) return "Giỏ hàng chỉ chứa tối đa 50 phiên bản.";
-        next.set(variant.variant_id, quantity + 1);
-      }, `Đã thêm ${product.name} vào giỏ.`);
+      if (adding || !variant?.stock) return;
+      adding = true;
+      showVariant();
+      try {
+        await updateCart((next) => {
+          const quantity = next.get(variant.variant_id) ?? 0;
+          if (quantity >= Math.min(variant.stock, 20)) return "Đã đạt số lượng có thể đặt cho phiên bản này.";
+          if (!quantity && next.size >= 50) return "Giỏ hàng chỉ chứa tối đa 50 phiên bản.";
+          next.set(variant.variant_id, quantity + 1);
+        }, `Đã thêm ${product.name} vào giỏ.`);
+      } finally {
+        adding = false;
+        showVariant();
+      }
     });
     showVariant();
     catalog.append(card);
@@ -322,6 +362,21 @@ async function loadCatalog() {
   renderFilters();
   renderProducts();
   if (cartDialog.open) renderCart();
+}
+
+async function loadCatalogWithFeedback() {
+  const retry = $("#retry-catalog");
+  retry.hidden = true;
+  catalog.setAttribute("aria-busy", "true");
+  $("#catalog-status").textContent = "Đang tải sản phẩm…";
+  try {
+    await loadCatalog();
+  } catch {
+    $("#catalog-status").textContent = "Không tải được danh mục.";
+    retry.hidden = false;
+  } finally {
+    catalog.removeAttribute("aria-busy");
+  }
 }
 
 function updateCartUI() {
@@ -490,6 +545,7 @@ function renderCart() {
   const empty = list.childElementCount === 0;
   $("#cart-table").hidden = empty;
   $("#cart-empty").hidden = !empty || cartOrderConfirmed;
+  $("#browse-from-cart").hidden = !empty || cartOrderConfirmed || Boolean(cartBusy);
   $("#cart-empty").textContent = cartOrderConfirmed ? "" : cartBusy ? "Đang tải giỏ hàng…" : "Giỏ hàng đang trống.";
   const discount = cartQuote?.subtotal === total ? cartQuote.discount : 0;
   $("#cart-subtotal-row").hidden = !discount;
@@ -507,11 +563,18 @@ function renderCart() {
 $("#open-cart").addEventListener("click", () => {
   cartQuote = null;
   cartOrderConfirmed = false;
+  $("#order-confirmation").hidden = true;
   $("#cart-status").textContent = "";
   $("#quote").textContent = "";
   renderCart();
   cartDialog.showModal();
+  cartDialog.scrollTop = 0;
   queueCart(refreshCart);
+});
+$("#continue-shopping").addEventListener("click", () => cartDialog.close());
+$("#browse-from-cart").addEventListener("click", () => {
+  cartDialog.close();
+  if (location.hash === "#dien-thoai") renderRoute(true);
 });
 $("#cart-login").addEventListener("click", () => {
   cartDialog.close();
@@ -529,6 +592,17 @@ const promoErrors = {
 
 function orderItems() {
   return [...cart].map(([variant_id, quantity]) => ({ variant_id, quantity }));
+}
+
+function showOrderConfirmation(order) {
+  $("#confirmation-id").textContent = order.order_id.toUpperCase();
+  $("#confirmation-total").textContent = money.format(order.total);
+  $("#confirmation-discount-label").hidden = !order.discount;
+  const discount = $("#confirmation-discount");
+  discount.hidden = !order.discount;
+  discount.textContent = order.discount ? `−${money.format(order.discount)}` : "";
+  $("#order-confirmation").hidden = false;
+  $("#order-confirmation-title").focus();
 }
 
 checkout.elements.promo_code.addEventListener("input", () => {
@@ -576,7 +650,7 @@ checkout.addEventListener("submit", async (event) => {
   const items = orderItems();
   const signature = JSON.stringify([customer.id, details, items]);
   if (pendingOrder?.signature !== signature) {
-    pendingOrder = { signature, id: crypto.randomUUID() };
+    pendingOrder = { signature, id: crypto.randomUUID(), total: cartQuote?.total };
   }
   ordering = true;
   checkout.elements.promo_code.readOnly = true;
@@ -607,8 +681,8 @@ checkout.addEventListener("submit", async (event) => {
     updateCartUI();
     checkout.reset();
     $("#quote").textContent = "";
-    const discount = order.discount ? ` · Giảm ${money.format(order.discount)}` : "";
-    status.textContent = `Đã lưu đơn ${order.order_id.slice(0, 8).toUpperCase()} · ${money.format(order.total)}${discount} · Thanh toán khi nhận hàng.`;
+    status.textContent = "";
+    showOrderConfirmation(order);
   } catch (error) {
     if (error.status === 401) {
       saveSession(null, null);
@@ -624,6 +698,8 @@ checkout.addEventListener("submit", async (event) => {
     }
     if (error.status === 409) {
       pendingOrder = null;
+      cartQuote = null;
+      $("#quote").textContent = "";
       await loadCatalog().catch(() => {});
     }
   } finally {
@@ -642,6 +718,20 @@ cartDialog.addEventListener("cancel", (event) => {
 $("#search").addEventListener("input", () => {
   page = 1;
   if (products.length) renderProducts();
+});
+$("#catalog-sort").addEventListener("change", () => {
+  page = 1;
+  if (catalogReady) renderProducts();
+});
+$("#retry-catalog").addEventListener("click", loadCatalogWithFeedback);
+$("#clear-catalog-filters").addEventListener("click", () => {
+  $("#search").value = "";
+  $("#catalog-sort").value = "";
+  brand = "";
+  page = 1;
+  renderFilters();
+  renderProducts();
+  $("#search").focus();
 });
 $("#brand").addEventListener("click", (event) => {
   const selected = event.target.closest("button");
@@ -786,6 +876,7 @@ async function showPromotions() {
     target.replaceChildren();
     for (const offer of offers) {
       const card = element("article", undefined, "promotion-card");
+      if (offer.status === "expired" || offer.status === "upcoming") card.classList.add(`is-${offer.status}`);
       const value = offer.discount_type === "percent" ? offer.value + "%" : money.format(offer.value);
       card.append(element("h3", offer.description), element("p", "Giảm " + value, "discount"));
       card.append(element(offer.code ? "code" : "p", offer.code || "Tự động áp dụng"));
@@ -851,9 +942,13 @@ backToTop.addEventListener("click", () => {
 updateBackToTop();
 
 window.addEventListener("hashchange", () => renderRoute(true));
+$(".skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  $("#main-content").focus();
+});
 renderRoute(Boolean(location.hash));
 if (cartKey || sessionStorage.getItem("pocket-cart")) queueCart(refreshCart);
-loadCatalog().catch(() => { $("#catalog-status").textContent = "Không tải được danh mục. Hãy tải lại trang."; });
+loadCatalogWithFeedback();
 if (token) {
   const storedToken = token;
   api("/api/users/me").then((profile) => {

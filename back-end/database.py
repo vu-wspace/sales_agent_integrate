@@ -30,6 +30,28 @@ def initialize_schema(db):
             revision BIGINT NOT NULL,
             items JSONB NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS public.products (
+            product_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            brand TEXT NOT NULL,
+            category TEXT NOT NULL,
+            description TEXT,
+            attributes JSON NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS public.variants (
+            variant_id TEXT PRIMARY KEY,
+            product_id TEXT NOT NULL REFERENCES public.products(product_id),
+            color TEXT,
+            storage TEXT,
+            price INTEGER NOT NULL,
+            stock INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS pocket_variants_product ON public.variants(product_id);
+        CREATE TABLE IF NOT EXISTS public.compatibility (
+            accessory_id TEXT NOT NULL REFERENCES public.products(product_id),
+            phone_id TEXT NOT NULL REFERENCES public.products(product_id),
+            PRIMARY KEY (accessory_id, phone_id)
+        );
         CREATE TABLE IF NOT EXISTS shop_orders (
             id TEXT PRIMARY KEY,
             account_id BIGINT NOT NULL,

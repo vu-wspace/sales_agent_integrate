@@ -6,4 +6,5 @@
 !cart_service/main.py
 !main.py
 !database.py
+!catalog.py
 !promotions.py
