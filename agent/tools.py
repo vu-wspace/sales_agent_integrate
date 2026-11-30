@@ -18,6 +18,7 @@ from functools import lru_cache
 tavily_client = TavilyClient()
 
 MAX_LINES = 15  # số sản phẩm tối đa trả về cho model, tránh kết quả quá dài
+MAX_QTY_PER_ITEM = 20  # như web (back-end/main.py Item) và API nội bộ (internal_api.CartItem)
 # Phụ kiện mỗi trang: prompt dặn tối đa 5 dòng nhưng tool trả 8-15 dòng thì model vẫn liệt kê hết (eval acc-01)
 ACCESSORIES_PER_PAGE = 5
 PER_KIND = 2  # tìm nhiều loại phụ kiện một lúc ("sạc, cáp"): mỗi loại lấy ngần này món
@@ -599,6 +600,10 @@ def add_to_cart(product: str, state: Annotated[dict, InjectedState], tool_call_i
     cart = [dict(i) for i in (state.get('cart') or [])]
     item = next((i for i in cart if i['variant_id'] == v['variant_id']), None)
     new_qty = quantity + (item['quantity'] if item else 0)
+    if new_qty > MAX_QTY_PER_ITEM:
+        # Cùng giới hạn với giỏ trên web và API đặt hàng (back-end): vượt thì back-end từ chối cả đơn
+        return _cart_reply(tool_call_id, f"Mỗi đơn đặt tối đa {MAX_QTY_PER_ITEM} chiếc mỗi phiên bản "
+                           f"(giỏ đang có {new_qty - quantity}). Báo khách giới hạn này, chưa thêm vào giỏ.")
     if v['stock'] < new_qty:
         return _cart_reply(tool_call_id, f"{p['name']} {v['storage'] or ''} {v['color'] or ''} "
                            f"{'hết hàng' if v['stock'] <= 0 else 'không đủ số lượng'}. Gợi ý phiên bản khác.")

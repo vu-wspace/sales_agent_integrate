@@ -2,7 +2,7 @@
 
 The agent keeps policies as vectors in Qdrant for its search_policy tool; on each message it reloads them from
 GET /internal/policies. A message lost while RabbitMQ is down is harmless: the agent also compares its vectors
-with the current policies when it starts.
+with the current policies every time it (re)connects to RabbitMQ.
 """
 import json
 import logging

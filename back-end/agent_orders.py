@@ -89,7 +89,8 @@ def create_order(cart: list[dict], name: str, phone: str, address: str, fulfillm
     phone_enc, email_enc = pii.encrypt(pii.normalize_phone(phone)), pii.encrypt(email)
     phone_h, email_h = pii.phone_key(phone), pii.email_key(email)
     with _connect() as conn, conn.transaction():
-        for i in cart:
+        # Sorted, like website checkout (main.py order): orders locking rows in the same order cannot deadlock
+        for i in sorted(cart, key=lambda i: i["variant_id"]):
             done = conn.execute("UPDATE variants SET stock = stock - %s WHERE variant_id = %s AND stock >= %s",
                                 (i["quantity"], i["variant_id"], i["quantity"])).rowcount
             if not done:

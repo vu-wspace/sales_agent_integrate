@@ -172,6 +172,8 @@ async function streamAgent(message, bubble) {
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ message, thread_id: chatThreadId }),
     });
+    // nginx rate limit (10 messages/minute): say so instead of silently switching to keyword replies
+    if (response.status === 429) return { answer: "Dạ, anh/chị nhắn hơi nhanh, chờ khoảng một phút rồi hỏi lại giúp em nha." };
     if (!response.ok || !response.body) return null;
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";

@@ -26,7 +26,9 @@ def require_internal_token(x_internal_token: Annotated[str | None, Header()] = N
         raise HTTPException(401, "Invalid internal token")
 
 
-router = APIRouter(prefix="/internal", tags=["Internal"], dependencies=[Depends(require_internal_token)])
+# Left out of the public /docs and /openapi.json (proxied by the gateway): no map of the internal API for outsiders
+router = APIRouter(prefix="/internal", tags=["Internal"], dependencies=[Depends(require_internal_token)],
+                   include_in_schema=False)
 
 
 class CartItem(BaseModel):
@@ -149,7 +151,7 @@ def all_policies():
 @router.put("/policies/{policy_id}")
 def update_policy(policy_id: Annotated[str, Path(pattern=r"^[a-z0-9-]{1,64}$")], body: PolicyUpdate):
     """Create or replace a policy, then announce it on RabbitMQ so the agent reloads its vectors.
-    published=false: saved, but the agent only picks it up at its next start."""
+    published=false: saved but not announced; the agent picks it up when it next (re)connects to RabbitMQ."""
     with connect() as db:
         saved = policy_store.save_policy(db, policy_id, body.markdown)
     return {**saved, "published": policy_store.publish_update(policy_id)}

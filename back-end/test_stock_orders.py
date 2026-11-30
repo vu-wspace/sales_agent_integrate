@@ -1,0 +1,276 @@
+"""Integration tests for shared stock, chat orders, promotions and the internal API.
+
+They need a throwaway PostgreSQL and change its data freely, so they never touch the compose database:
+    docker run -d --rm --name pocket-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17-alpine
+    TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/postgres python -m unittest -v
+(127.0.0.1, not localhost: on Windows localhost tries IPv6 ::1 first, which the published port does not answer.)
+Without TEST_DATABASE_URL they are skipped.
+"""
+import os
+import threading
+import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+TEST_DB = os.getenv("TEST_DATABASE_URL")
+
+
+@unittest.skipUnless(TEST_DB, "set TEST_DATABASE_URL to a throwaway PostgreSQL")
+class StockAndOrderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from cryptography.fernet import Fernet
+        os.environ["DATABASE_URL"] = TEST_DB
+        os.environ["PII_KEY"] = Fernet.generate_key().decode()
+        os.environ["INTERNAL_TOKEN"] = "test-internal-token"
+        from fastapi.testclient import TestClient
+        import main
+        cls.client = TestClient(main.app)
+        cls.client.__enter__()  # runs the lifespan: schema, catalog seed, policies, chat-order tables
+        username, password = f"tester_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex  # the DB outlives one run
+        cls.client.post("/api/auth/register", json={"username": username, "password": password, "display_name": "T"})
+        token = cls.client.post("/api/auth/login", json={"username": username, "password": password}).json()
+        cls.auth = {"Authorization": f"Bearer {token['access_token']}"}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.__exit__(None, None, None)
+
+    # ---------------------------------------------------------------- helpers
+
+    def db(self):
+        from database import connect
+        return connect()
+
+    def variants(self, n, min_price=0):
+        with self.db() as db:
+            rows = db.execute("SELECT variant_id, price FROM variants WHERE price >= %s ORDER BY variant_id LIMIT %s",
+                              (min_price, n)).fetchall()
+        self.assertEqual(len(rows), n, "catalog seed has too few variants")
+        return rows
+
+    def set_stock(self, variant_id, stock):
+        with self.db() as db:
+            db.execute("UPDATE variants SET stock = %s WHERE variant_id = %s", (stock, variant_id))
+
+    def stock(self, variant_id):
+        with self.db() as db:
+            return db.execute("SELECT stock FROM variants WHERE variant_id = %s", (variant_id,)).fetchone()[0]
+
+    def website_order(self, items):
+        return self.client.post("/api/orders", headers=self.auth, json={
+            "order_id": str(uuid.uuid4()), "items": [{"variant_id": v, "quantity": q} for v, q in items],
+            "recipient": "Web Tester", "phone": "0901234567", "address": "1 Test Street, Q1"})
+
+    def chat_order(self, items, phone="0912345678", promo_code=None):
+        import agent_orders
+        cart = [{"variant_id": v, "quantity": q, "price": p, "name": "Test"} for v, q, p in items]
+        return agent_orders.create_order(cart, "Chat Tester", phone, "2 Test Street, Q1", "delivery", "cod",
+                                         promo_code=promo_code)
+
+    def hold_row_lock(self, variant_id):
+        """Open a transaction holding the variant's row lock; orders that update it wait until release."""
+        conn = self.db()
+        conn.execute("SELECT 1 FROM variants WHERE variant_id = %s FOR UPDATE", (variant_id,))
+        return conn
+
+    def wait_until_blocked(self, n, timeout=10):
+        """Wait until n other sessions are waiting on a lock (the orders reached their stock UPDATE)."""
+        import time
+        end = time.time() + timeout
+        while time.time() < end:
+            with self.db() as db:
+                waiting = db.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'").fetchone()[0]
+            if waiting >= n:
+                return
+            time.sleep(0.05)
+        self.fail(f"expected {n} orders waiting on a lock, got {waiting}")
+
+    def in_background(self, call):
+        result = {}
+
+        def run():
+            try:
+                result["value"] = call()
+            except Exception as e:  # noqa: BLE001 - the test inspects it
+                result["value"] = e
+        thread = threading.Thread(target=run)
+        thread.start()
+        return thread, result
+
+    def run_together(self, *calls):
+        """Start the calls at the same moment; returns each call's result or raised exception."""
+        barrier, results = threading.Barrier(len(calls)), [None] * len(calls)
+
+        def run(i, call):
+            barrier.wait()
+            try:
+                results[i] = call()
+            except Exception as e:  # noqa: BLE001 - the test inspects what each side got
+                results[i] = e
+        threads = [threading.Thread(target=run, args=(i, c)) for i, c in enumerate(calls)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        return results
+
+    # ---------------------------------------------------------------- shared stock
+
+    def test_last_unit_goes_to_exactly_one_of_website_and_chat(self):
+        import agent_orders
+        (vid, price), = self.variants(1)
+        for _ in range(5):  # races are timing dependent: repeat
+            self.set_stock(vid, 1)
+            web, chat = self.run_together(lambda: self.website_order([(vid, 1)]),
+                                          lambda: self.chat_order([(vid, 1, price)]))
+            web_ok = getattr(web, "status_code", None) == 201
+            chat_ok = isinstance(chat, str)
+            self.assertEqual(web_ok + chat_ok, 1, f"website={web!r} chat={chat!r}")
+            if not web_ok:
+                self.assertEqual(web.status_code, 409)
+            if not chat_ok:
+                self.assertIsInstance(chat, agent_orders.OrderError)
+            self.assertEqual(self.stock(vid), 0)
+
+    def test_website_checkout_rechecks_stock_sold_by_chat_meanwhile(self):
+        # Forced interleaving: the website order reads stock 1, then waits at its stock UPDATE while the chat sells
+        # the last unit. The guarded UPDATE must turn it into 409 instead of taking stock to -1.
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 1)
+        lock = self.hold_row_lock(vid)
+        thread, web = self.in_background(lambda: self.website_order([(vid, 1)]))
+        self.wait_until_blocked(1)
+        lock.execute("UPDATE variants SET stock = 0 WHERE variant_id = %s", (vid,))  # the chat's sale
+        lock.commit()
+        lock.close()
+        thread.join(timeout=30)
+        self.assertEqual(web["value"].status_code, 409, web["value"])
+        self.assertEqual(self.stock(vid), 0)
+
+    def test_orders_lock_variants_in_sorted_order(self):
+        # Deadlock needs one order holding B while waiting for A, and another holding A while waiting for B.
+        # Both checkouts must therefore lock in variant_id order. Hold A, send both orders listing (B, A): while they
+        # wait for A, B must still be free. An order that locked B first would make the NOWAIT probe fail.
+        import psycopg
+        (a, pa), (b, pb) = sorted(self.variants(2))  # Python order, as the code sorts
+        self.set_stock(a, 100)
+        self.set_stock(b, 100)
+        lock = self.hold_row_lock(a)
+        web_thread, web = self.in_background(lambda: self.website_order([(b, 1), (a, 1)]))
+        chat_thread, chat = self.in_background(lambda: self.chat_order([(b, 1, pb), (a, 1, pa)]))
+        self.wait_until_blocked(2)
+        probe = self.db()
+        try:
+            probe.execute("SELECT 1 FROM variants WHERE variant_id = %s FOR UPDATE NOWAIT", (b,))
+            b_free = True
+        except psycopg.errors.LockNotAvailable:
+            b_free = False
+        finally:
+            probe.rollback()
+            probe.close()
+            lock.rollback()
+            lock.close()
+        web_thread.join(timeout=30)
+        chat_thread.join(timeout=30)
+        self.assertTrue(b_free, "an order locked B before A: orders listing items in opposite order can deadlock")
+        self.assertEqual(getattr(web["value"], "status_code", None), 201, web["value"])
+        self.assertIsInstance(chat["value"], str, chat["value"])
+        self.assertEqual((self.stock(a), self.stock(b)), (98, 98))
+
+    def test_website_checkout_rolls_back_when_one_item_is_short(self):
+        (a, _), (b, _) = self.variants(2)
+        self.set_stock(a, 5)
+        self.set_stock(b, 1)
+        response = self.website_order([(a, 1), (b, 2)])
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual((self.stock(a), self.stock(b)), (5, 1))
+
+    def test_chat_order_rolls_back_when_one_item_is_short(self):
+        import agent_orders
+        (a, pa), (b, pb) = self.variants(2)
+        self.set_stock(a, 5)
+        self.set_stock(b, 1)
+        with self.db() as db:
+            orders_before = db.execute("SELECT count(*) FROM orders").fetchone()[0]
+        with self.assertRaises(agent_orders.OrderError):
+            self.chat_order([(a, 1, pa), (b, 2, pb)])
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], orders_before)
+        self.assertEqual((self.stock(a), self.stock(b)), (5, 1))
+
+    def test_apply_shop_sales_subtracts_each_sale_once(self):
+        from database import apply_shop_sales
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 10)
+        order_id = uuid.uuid4().hex
+        with self.db() as db:
+            db.execute("INSERT INTO shop_orders (id, account_id, recipient, phone, address, total) "
+                       "VALUES (%s, 1, 'x', '0900000000', 'addr', 0)", (order_id,))
+            db.execute("INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price, stock_applied) "
+                       "VALUES (%s, %s, 3, 0, false)", (order_id, vid))
+            apply_shop_sales(db)
+        self.assertEqual(self.stock(vid), 7)
+        with self.db() as db:
+            apply_shop_sales(db)  # a restart must not subtract again
+        self.assertEqual(self.stock(vid), 7)
+        # Sales larger than what is left floor at 0
+        other = uuid.uuid4().hex
+        with self.db() as db:
+            db.execute("INSERT INTO shop_orders (id, account_id, recipient, phone, address, total) "
+                       "VALUES (%s, 1, 'x', '0900000000', 'addr', 0)", (other,))
+            db.execute("INSERT INTO shop_order_items (order_id, variant_id, quantity, unit_price, stock_applied) "
+                       "VALUES (%s, %s, 50, 0, false)", (other, vid))
+            apply_shop_sales(db)
+        self.assertEqual(self.stock(vid), 0)
+
+    # ---------------------------------------------------------------- promotions
+
+    def test_promotion_usage_limit_holds_under_concurrent_orders(self):
+        (vid, price), = self.variants(1, min_price=10_000_000)  # GIAM500K needs orders from 10M
+        self.set_stock(vid, 50)
+        now = datetime.now(timezone.utc)
+        with self.db() as db:
+            used = db.execute("SELECT used_count FROM promotions WHERE promo_id = 'DEMO-GIAM500K'").fetchone()[0]
+            db.execute("UPDATE promotions SET usage_limit = %s, starts_at = %s, ends_at = %s, is_active = true "
+                       "WHERE promo_id = 'DEMO-GIAM500K'", (used + 1, now - timedelta(days=1), now + timedelta(days=1)))
+        first, second = self.run_together(
+            lambda: self.chat_order([(vid, 1, price)], phone="0911111111", promo_code="GIAM500K"),
+            lambda: self.chat_order([(vid, 1, price)], phone="0922222222", promo_code="GIAM500K"))
+        outcomes = sorted(type(r).__name__ for r in (first, second))
+        self.assertEqual(outcomes, ["PromoError", "str"], (first, second))
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT used_count FROM promotions WHERE promo_id = 'DEMO-GIAM500K'")
+                             .fetchone()[0], used + 1)
+
+    # ---------------------------------------------------------------- internal API
+
+    def test_internal_api_requires_the_token(self):
+        self.assertEqual(self.client.get("/internal/catalog").status_code, 401)
+        self.assertEqual(self.client.get("/internal/catalog", headers={"X-Internal-Token": "wrong"}).status_code, 401)
+        ok = self.client.get("/internal/catalog", headers={"X-Internal-Token": "test-internal-token"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.json()["variants"])
+        with mock.patch.dict(os.environ, {"INTERNAL_TOKEN": ""}):
+            disabled = self.client.get("/internal/catalog", headers={"X-Internal-Token": ""})
+        self.assertEqual(disabled.status_code, 503)
+
+    def test_internal_api_is_not_in_public_openapi(self):
+        paths = self.client.get("/openapi.json").json()["paths"]
+        self.assertFalse([p for p in paths if p.startswith("/internal")])
+
+    def test_policy_saved_even_when_rabbitmq_is_down(self):
+        import policies
+        markdown = "# Chính sách thử\n\nNội dung thử.\n"
+        with mock.patch.object(policies, "publish_update", return_value=False) as publish:
+            response = self.client.put("/internal/policies/chinh-sach-thu", json={"markdown": markdown},
+                                       headers={"X-Internal-Token": "test-internal-token"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.json()["title"], response.json()["published"]), ("Chính sách thử", False))
+        publish.assert_called_once_with("chinh-sach-thu")
+        self.assertEqual(self.client.get("/api/policies/chinh-sach-thu").json()["markdown"], markdown)
+
+
+if __name__ == "__main__":
+    unittest.main()
