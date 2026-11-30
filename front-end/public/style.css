@@ -562,11 +562,18 @@ body:has(#back-to-top:not([hidden])) .chatbot { bottom: 72px; }
   display: block; margin-top: 8px; padding: 6px 12px;
   border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700;
 }
-.chatbot-topics { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 0; }
-.chatbot-topics button {
-  padding: 5px 9px; border: 1px solid var(--line); border-radius: 20px;
-  background: #fff; color: var(--accent-dark); font-size: .8rem;
+/* Hints above the input (one per policy + Khuyến mãi): one row that scrolls sideways, so they never push the
+   messages up */
+.chatbot-topics {
+  display: flex; gap: 5px; padding: 8px 12px 2px;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin;
 }
+.chatbot-topics button {
+  flex: none; white-space: nowrap;
+  padding: 4px 9px; border: 1px solid var(--line); border-radius: 20px;
+  background: #fff; color: var(--accent-dark); font-size: .78rem;
+}
+.chatbot-topics button:disabled { opacity: .55; }
 .chatbot-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin: 0; padding: 10px 12px; }
 .chatbot-form input { width: 100%; }
 .chatbot-form :is(input, button) { min-height: 44px; }
