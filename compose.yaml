@@ -15,6 +15,9 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://pocket:pocket-dev@postgres:5432/pocket}
       STORE_DATA_DIR: /store-data
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_FROM: ${SMTP_FROM:-Pocket <no-reply@pocket.test>}
     volumes:
       - ./back-end/data/source/output:/store-data/output:ro
       - ./back-end/data/source/policies:/store-data/policies:ro
@@ -27,6 +30,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
   postgres:
     image: postgres:17-alpine
     environment:

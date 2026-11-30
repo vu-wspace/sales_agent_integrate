@@ -8,3 +8,4 @@
 !database.py
 !catalog.py
 !promotions.py
+!mailer.py
