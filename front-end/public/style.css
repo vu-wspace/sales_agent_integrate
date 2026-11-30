@@ -521,7 +521,8 @@ dialog::backdrop { background: #17102788; }
 .chatbot {
   position: fixed; z-index: 4; bottom: 18px; right: 18px;
   display: flex; flex-direction: column;
-  width: min(370px, calc(100% - 36px)); height: min(430px, calc(100dvh - 148px));
+  /* Agent replies are often lists of 5+ products: room for a whole answer without scrolling */
+  width: min(440px, calc(100% - 36px)); height: min(620px, calc(100dvh - 160px));
   overflow: hidden;
   background: #fff; border: 1px solid var(--line); border-radius: 16px;
   box-shadow: 0 12px 38px #201a3538;
