@@ -1,0 +1,60 @@
+# Pocket — Website bán điện thoại
+
+Dự án có hai service trong Docker Compose.
+
+| Service | Vai trò |
+| --- | --- |
+| `front-end` | HTML, CSS và JavaScript thuần. Nginx phục vụ website và chuyển tiếp yêu cầu API. |
+| `back-end` | Một ứng dụng FastAPI xử lý tài khoản, hồ sơ, danh mục, chính sách, giỏ hàng và đơn hàng COD mẫu. |
+
+## Khởi động
+
+Từ thư mục gốc, chạy:
+
+```powershell
+docker compose up --build --remove-orphans
+```
+
+- Cửa hàng — http://localhost:8080
+- Swagger UI, gồm API giỏ hàng — http://localhost:8080/docs
+
+Service `back-end` dùng lại hai volume hiện có. `auth_data` lưu tài khoản, phiên và đơn hàng, còn `cart_data` lưu giỏ hàng. Tham số `--remove-orphans` dọn container giỏ hàng cũ khi áp dụng cấu hình mới.
+
+### Chạy trực tiếp bằng Python
+
+```powershell
+Set-Location back-end
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger. Khi chạy trực tiếp, hai file `auth.sqlite3` và `cart.sqlite3` nằm trong `back-end/data/`.
+
+## Dữ liệu và luồng mua hàng
+
+- API nạp `products.json` và `variants.json` từ `back-end/data/source/output` lúc khởi động. Giao diện có ba mục phân trang dành cho điện thoại, phụ kiện và củ sạc. Củ sạc được lọc theo `accessory_type=charger`. Hình trên giao diện là minh họa.
+- Mục Chính sách đọc tài liệu Markdown từ `back-end/data/source/policies`. Nội dung là chính sách mẫu trong bộ dữ liệu.
+- Mục Khuyến mãi đọc `back-end/data/source/promotions_sample.sql`. Giao diện hiển thị thời gian và điều kiện theo dữ liệu nguồn. Khi đặt hàng, backend xác thực mã, phạm vi, giá trị đơn tối thiểu và số lượt sử dụng. Mỗi đơn áp dụng một ưu đãi. Nếu để trống mã, hệ thống chọn ưu đãi tự động đủ điều kiện có mức giảm cao nhất.
+- Người mua có thể tìm theo tên, lọc theo hãng, chọn phiên bản và chỉnh số lượng trong giỏ.
+- Sau khi đăng nhập thành công, website đưa người mua về trang chủ `/` và giữ giỏ hàng trong tab hiện tại. Trình duyệt lưu mã truy cập giỏ trong `sessionStorage`, còn backend lưu sản phẩm và số lượng trong SQLite. Giỏ được làm trống sau khi đặt hàng thành công. Phiên đăng nhập có hạn một giờ.
+- Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng.
+- Backend kiểm tra tồn kho và tính tổng theo giá trong dữ liệu nguồn. Đơn COD mẫu được lưu vào SQLite. Hãy dùng thông tin nhận hàng giả khi thử.
+- Đơn hàng, lượt dùng ưu đãi và tài khoản mẫu được lưu trong SQLite. Ngày hiệu lực của ưu đãi được giữ theo dữ liệu mẫu.
+
+| Phương thức | Đường dẫn |
+| --- | --- |
+| GET | `/api/products` |
+| GET | `/api/policies`, `/api/policies/{policy_id}` |
+| GET | `/api/promotions` |
+| POST | `/api/auth/register` |
+| POST | `/api/auth/login` |
+| POST | `/api/auth/logout` |
+| GET | `/api/users/me` |
+| GET | `/api/cart` |
+| PUT | `/api/cart` |
+| POST | `/api/orders` |
+| POST | `/api/orders/quote` |
+
+Trong Swagger, lấy `access_token` từ `POST /api/auth/login`, rồi bấm **Authorize** để gọi các endpoint cần xác thực.
+
+Khi thử API giỏ hàng, dùng cùng một UUID v4 ngẫu nhiên cho header `X-Cart-Key` ở cả hai yêu cầu. `GET` trả số `revision` hiện tại và danh sách `items`. Gửi lại số đó cùng danh sách mới khi gọi `PUT`. Nếu nhận `409`, tải lại giỏ để lấy phiên bản mới nhất.

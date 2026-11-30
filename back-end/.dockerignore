@@ -1,0 +1,8 @@
+*
+!requirements.txt
+!auth_service/
+!auth_service/main.py
+!cart_service/
+!cart_service/main.py
+!main.py
+!promotions.py

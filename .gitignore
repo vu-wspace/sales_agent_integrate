@@ -1,0 +1,4 @@
+__pycache__/
+.venv/
+/back-end/data/*.sqlite3*
+/back-end/data/source/.cache/

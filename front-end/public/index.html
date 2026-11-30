@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Khám phá iPhone và Samsung Galaxy tại Pocket.">
+  <title>Pocket — Cửa hàng điện thoại</title>
+  <link rel="stylesheet" href="/style.css?v=checkout-email">
+  <script src="/app.js?v=checkout-email" defer></script>
+  <script src="/chatbot.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav">
+      <a href="/" class="logo"><span aria-hidden="true">P</span>Pocket<span class="logo-dot">.</span></a>
+      <div class="actions">
+        <button type="button" id="account" class="quiet">Đăng nhập</button>
+        <button type="button" id="open-cart" class="bag">Giỏ hàng <span id="cart-count">0</span></button>
+      </div>
+    </div>
+  </header>
+  <div class="top-menu-bar">
+    <nav class="wrap store-nav" aria-label="Điều hướng chính">
+      <ul>
+        <li><a href="/">Trang chủ</a></li>
+        <li><a href="#dien-thoai">Điện thoại</a></li>
+        <li><a href="#phu-kien">Phụ kiện</a></li>
+        <li><a href="#cu-sac">Củ sạc</a></li>
+        <li><a href="#khuyen-mai">Khuyến mãi</a></li>
+        <li><a href="#chinh-sach">Chính sách</a></li>
+      </ul>
+    </nav>
+  </div>
+  <main class="wrap">
+    <section class="hero" id="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">Tìm chiếc điện thoại <em>của bạn.</em></h1>
+        <p>Khám phá iPhone và Samsung Galaxy theo màu sắc, dung lượng và mức giá bạn muốn.</p>
+        <a href="#dien-thoai" class="button light">Xem điện thoại <span aria-hidden="true">↘</span></a>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="hero-glow"></div>
+        <div class="phone rear"><i></i><i></i><i></i></div>
+        <div class="phone screen"></div>
+      </div>
+    </section>
+    <section class="catalog" id="catalog" aria-labelledby="catalog-title">
+      <div class="catalog-heading">
+        <div><h2 id="catalog-title">Điện thoại</h2><p id="catalog-status" role="status">Đang tải sản phẩm…</p></div>
+        <input type="search" id="search" aria-label="Tìm sản phẩm" placeholder="Tìm theo tên sản phẩm…">
+      </div>
+      <ul id="brand" class="brand-list" aria-label="Lọc theo thương hiệu" hidden></ul>
+      <div class="grid" id="products"></div>
+      <nav class="pagination" aria-label="Phân trang sản phẩm" id="pagination" hidden>
+        <button type="button" class="quiet" id="prev-page">Trang trước</button>
+        <span id="page-count" aria-live="polite"></span>
+        <button type="button" class="quiet" id="next-page">Trang sau</button>
+      </nav>
+    </section>
+    <section class="catalog" id="promotions" aria-labelledby="promotions-title" hidden>
+      <div class="catalog-heading"><div><h2 id="promotions-title">Khuyến mãi</h2><p>Ưu đãi mẫu và điều kiện áp dụng.</p></div></div>
+      <div class="promotion-grid" id="promotion-list" aria-live="polite"></div>
+    </section>
+    <section class="catalog" id="policies" aria-labelledby="policies-title" hidden>
+      <div class="catalog-heading"><div><h2 id="policies-title">Chính sách cửa hàng</h2><p>Giao hàng, đổi trả, bảo hành và trả góp.</p></div></div>
+      <div class="policy-layout">
+        <nav id="policy-list" aria-label="Chọn chính sách"></nav>
+        <article id="policy-content" class="policy-content" aria-live="polite">Đang tải chính sách…</article>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer"><a href="/" class="logo"><span aria-hidden="true">P</span>Pocket<span class="logo-dot">.</span></a><a href="/docs">Tài liệu API ↗</a></footer>
+  <p id="notice" class="toast" role="status"></p>
+
+  <section id="chatbot" class="chatbot" aria-labelledby="chatbot-title" hidden>
+    <header class="chatbot-header">
+      <h2 id="chatbot-title">Hỗ trợ Pocket</h2>
+      <button type="button" class="close" id="chatbot-close" aria-label="Đóng chatbot"></button>
+    </header>
+    <div class="chatbot-messages" id="chatbot-messages" role="log" aria-label="Tin nhắn">
+      <div class="chat-message"><p>Chào bạn! Bạn muốn hỏi về giao hàng, đổi trả hay khuyến mãi?</p></div>
+    </div>
+    <div class="chatbot-topics" id="chatbot-topics" aria-label="Câu hỏi gợi ý">
+      <button type="button">Giao hàng</button>
+      <button type="button">Đổi trả</button>
+      <button type="button">Khuyến mãi</button>
+    </div>
+    <form class="chatbot-form" id="chatbot-form">
+      <input id="chatbot-input" aria-label="Tin nhắn của bạn" placeholder="Nhập tin nhắn…" required maxlength="350" autocomplete="off">
+      <button type="submit" class="button">Gửi</button>
+    </form>
+  </section>
+  <button id="chatbot-toggle" class="chatbot-toggle" type="button" aria-controls="chatbot" aria-expanded="false" aria-label="Mở chatbot">
+    <span class="chatbot-icon" aria-hidden="true">•••</span>
+  </button>
+  <button id="back-to-top" type="button" aria-label="Về đầu trang" title="Về đầu trang" hidden>
+    <span aria-hidden="true">↑</span>
+  </button>
+
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <div class="dialog-header">
+      <h2 id="account-title">Đăng nhập</h2>
+      <button type="button" class="close" aria-label="Đóng hộp thoại tài khoản"></button>
+    </div>
+    <div class="dialog-body">
+      <form id="credentials">
+        <label id="name-field" hidden>Tên hiển thị<input name="display_name" autocomplete="name" maxlength="60"></label>
+        <label>Tên đăng nhập<input name="username" autocomplete="username" pattern="[a-zA-Z0-9_]{3,32}" required><small>3–32 chữ cái, chữ số hoặc dấu gạch dưới.</small></label>
+        <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
+        <button id="auth-submit" class="button" type="submit">Đăng nhập</button>
+        <button id="switch-mode" class="quiet" type="button">Tạo tài khoản</button>
+      </form>
+      <div id="profile" hidden><p id="profile-handle"></p><button id="logout" type="button" class="button">Đăng xuất</button></div>
+      <p class="feedback" id="auth-status" role="status"></p>
+    </div>
+  </dialog>
+
+  <dialog id="cart-dialog" aria-labelledby="cart-title">
+    <div class="dialog-header">
+      <h2 id="cart-title">Giỏ hàng</h2>
+      <button type="button" class="close" aria-label="Đóng giỏ hàng"></button>
+    </div>
+    <div class="dialog-body">
+      <p id="cart-empty" role="status">Giỏ hàng đang trống.</p>
+      <table id="cart-table" class="cart-table" aria-label="Tóm tắt đơn hàng" hidden>
+        <thead>
+          <tr><th scope="col">Sản phẩm</th><th scope="col">SL</th><th scope="col">Thành tiền</th><th scope="col" aria-label="Thao tác"></th></tr>
+        </thead>
+        <tbody id="cart-items"></tbody>
+        <tfoot>
+          <tr id="cart-subtotal-row" hidden><th scope="row" colspan="2">Tạm tính</th><td id="cart-subtotal"></td><td></td></tr>
+          <tr id="cart-discount-row" hidden><th scope="row" colspan="2">Giảm giá</th><td id="cart-discount"></td><td></td></tr>
+          <tr class="cart-total"><th scope="row" colspan="2" id="cart-total-label">Tạm tính</th><td id="cart-total"></td><td></td></tr>
+        </tfoot>
+      </table>
+      <button type="button" id="cart-login" class="button" hidden>Đăng nhập để đặt hàng</button>
+      <form id="checkout" hidden>
+        <div class="checkout-contact">
+          <label>Người nhận<input name="recipient" autocomplete="name" maxlength="100" required></label>
+          <label>Số điện thoại<input type="tel" name="phone" autocomplete="tel" pattern="\+?[0-9]{9,15}" required></label>
+        </div>
+        <label>Email (không bắt buộc)<input type="email" name="email" autocomplete="email" maxlength="254"></label>
+        <label>Địa chỉ giao hàng<input name="address" autocomplete="street-address" minlength="5" maxlength="250" required></label>
+        <div class="checkout-promo">
+          <label for="promo-code">Mã khuyến mãi (không bắt buộc)</label>
+          <div class="checkout-promo-control">
+            <input id="promo-code" name="promo_code" maxlength="40" autocomplete="off" placeholder="Nhập mã ưu đãi">
+            <button type="button" id="check-promo" class="quiet">Tính ưu đãi</button>
+          </div>
+          <p id="quote" aria-live="polite"></p>
+        </div>
+        <button class="button" type="submit">Đặt hàng (COD)</button>
+      </form>
+      <p class="feedback" id="cart-status" role="status"></p>
+    </div>
+  </dialog>
+
+  <template id="product-template">
+    <article class="product">
+      <div class="product-art" aria-hidden="true"><div class="phone rear"><i></i><i></i><i></i></div><div class="phone screen"></div></div>
+      <div class="product-body">
+        <p class="brand"></p>
+        <h3></h3>
+        <div class="product-options">
+          <label class="product-storage" hidden>
+            <span class="product-storage-label">Dung lượng</span>
+            <span class="product-storage-control">
+              <select></select>
+              <span class="product-storage-value" aria-hidden="true"></span>
+            </span>
+          </label>
+          <label class="product-variant">
+            <span>Phiên bản</span>
+            <select></select>
+          </label>
+        </div>
+        <div class="product-bottom">
+          <strong class="product-price" aria-live="polite"></strong>
+          <button type="button" class="button">Thêm vào giỏ</button>
+        </div>
+      </div>
+    </article>
+  </template>
+</body>
+</html>

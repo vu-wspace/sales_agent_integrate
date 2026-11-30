@@ -1,0 +1,32 @@
+services:
+  front-end:
+    image: nginx:alpine
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./front-end/public:/usr/share/nginx/html:ro
+      - ./front-end/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      back-end:
+        condition: service_healthy
+  back-end:
+    build: ./back-end
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0"]
+    environment:
+      AUTH_DATABASE: /data/store/auth.sqlite3
+      CART_DATABASE: /data/cart/cart.sqlite3
+      STORE_DATA_DIR: /store-data
+    volumes:
+      - auth_data:/data/store
+      - cart_data:/data/cart
+      - ./back-end/data/source/output:/store-data/output:ro
+      - ./back-end/data/source/policies:/store-data/policies:ro
+      - ./back-end/data/source/promotions_sample.sql:/store-data/promotions_sample.sql:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  auth_data:
+  cart_data:
