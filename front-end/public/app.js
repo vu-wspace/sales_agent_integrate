@@ -148,7 +148,10 @@ credentials.addEventListener("submit", async (event) => {
     notify(`Chào mừng ${customer.display_name}!`);
   } catch (error) {
     if (!customer) saveSession(null, null);
-    const messages = { 401: "Tên đăng nhập hoặc mật khẩu không đúng.", 409: "Tên đăng nhập đã tồn tại.", 422: "Vui lòng kiểm tra thông tin đã nhập." };
+    const messages = {
+      401: "Tên đăng nhập hoặc mật khẩu không đúng.", 409: "Tên đăng nhập đã tồn tại.",
+      422: "Vui lòng kiểm tra thông tin đã nhập.", 429: "Bạn đã thử quá nhiều lần. Vui lòng chờ một phút rồi thử lại.",
+    };
     $("#auth-status").textContent = messages[error.status] ?? "Không thể kết nối. Vui lòng thử lại.";
   } finally {
     submit.disabled = toggle.disabled = false;
@@ -583,7 +586,9 @@ const promoErrors = {
   promo_ineligible: "Giỏ hàng chưa đáp ứng điều kiện áp dụng mã.",
   promo_limit: "Mã khuyến mãi đã hết lượt sử dụng.",
   price_changed: "Tổng tiền đã thay đổi. Hãy tính lại ưu đãi trước khi đặt.",
+  // The limits repeat GUEST_MAX_PER_VARIANT, GUEST_MAX_PER_ORDER and DAILY_MAX_UNITS in back-end/main.py
   guest_quantity_limit: "Đặt không cần đăng nhập: tối đa 3 máy mỗi phiên bản và 10 sản phẩm mỗi đơn. Đăng nhập để đặt nhiều hơn.",
+  daily_quantity_limit: "Mỗi khách đặt tối đa 20 sản phẩm trong 24 giờ. Vui lòng giảm số lượng hoặc liên hệ cửa hàng.",
 };
 
 function orderItems() {

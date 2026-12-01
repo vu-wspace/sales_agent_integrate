@@ -63,7 +63,10 @@ PHONE_PATTERN = r"^\+?[0-9]{9,15}$"
 # Guests (no account) can order without signing in, and every order holds stock until delivery: a small cap per
 # order keeps one anonymous client from emptying the catalogue. Signed-in customers keep the 20-per-variant limit.
 GUEST_MAX_PER_VARIANT = 3
-GUEST_MAX_PER_ORDER = 10
+GUEST_MAX_PER_ORDER = 10  # front-end/public/app.js promoErrors.guest_quantity_limit repeats 3 and 10
+# Everyone, signed in or not: units ordered in the last 24 hours by the same account or the same phone. An account
+# costs one request to create, so the guest cap alone did not stop one client from holding the whole catalogue.
+DAILY_MAX_UNITS = 20      # app.js promoErrors.daily_quantity_limit repeats 20
 
 
 class Quote(BaseModel):
@@ -150,6 +153,16 @@ def prepare_order(db, promotions, items, account_id, code, phone=None):
     if account_id is None and (max(quantities.values()) > GUEST_MAX_PER_VARIANT
                                or sum(quantities.values()) > GUEST_MAX_PER_ORDER):
         raise HTTPException(422, "guest_quantity_limit")
+    # Orders serialize on the shop_orders lock (order()), so two orders cannot both slip under the daily limit
+    recent = db.execute(
+        """SELECT COALESCE(SUM(i.quantity), 0)
+           FROM shop_order_items i JOIN shop_orders o ON o.id = i.order_id
+           WHERE o.created_at > CURRENT_TIMESTAMP - INTERVAL '24 hours'
+             AND (o.account_id = %(account)s OR o.phone = %(phone)s)""",
+        {"account": account_id, "phone": phone},
+    ).fetchone()[0]
+    if recent + sum(quantities.values()) > DAILY_MAX_UNITS:
+        raise HTTPException(422, "daily_quantity_limit")
     catalog, variants = read_catalog(db, list(quantities))
     skus = {variant["variant_id"]: variant for group in variants.values() for variant in group}
     for sku, quantity in quantities.items():
