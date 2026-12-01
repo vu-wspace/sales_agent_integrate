@@ -140,22 +140,64 @@ function renderAgentMessage(bubble, text) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-// The agent's order form is not on this site: copy the agent's cart into the site cart (updateCart, app.js)
-// and open it, where checkout already exists.
-function addCheckoutButton(bubble, items) {
+// ---------------------------------------------------------------- checkout from the chat
+// When the agent closes a sale (order_form), the chat shows ORDER_FORM_MESSAGE, and OPEN_CART_DELAY_MS later the
+// agent's cart is copied into the site cart and the cart opens, where checkout already exists. The same message
+// then floats over the cart (#order-hint) until the order is placed or the cart is closed.
+const ORDER_FORM_MESSAGE = "Dạ, anh/chị điền thông tin nhận hàng vào form bên dưới để em lên đơn ngay nha.";
+const OPEN_CART_DELAY_MS = 3000;
+const orderHint = document.querySelector("#order-hint");
+let openCartTimer = null;
+let orderHintShown = false;
+
+function showOrderHint() {
+  orderHint.querySelector("p").textContent = ORDER_FORM_MESSAGE;
+  if (!orderHintShown) orderHint.showPopover();  // after the modal cart opened: drawn above it
+  orderHintShown = true;
+}
+
+function hideOrderHint() {
+  if (orderHintShown) orderHint.hidePopover();
+  orderHintShown = false;
+}
+
+function cancelAutoOpenCart() {
+  clearTimeout(openCartTimer);
+  openCartTimer = null;
+}
+
+async function openSiteCart(items) {
+  cancelAutoOpenCart();
+  await updateCart((next) => {  // app.js
+    for (const { variant_id, quantity } of items) {
+      next.set(variant_id, Math.min(20, Math.max(next.get(variant_id) || 0, quantity)));
+    }
+  });
+  setChatbotOpen(false, false);
+  document.querySelector("#open-cart").click();
+  showOrderHint();
+}
+
+function startCheckout(bubble, items) {
+  renderAgentMessage(bubble, ORDER_FORM_MESSAGE);
+  // Also a button: open the cart now, or again after closing it
   const button = bubble.appendChild(document.createElement("button"));
   button.type = "button";
   button.textContent = "Mở giỏ hàng để đặt";
-  button.addEventListener("click", async () => {
-    await updateCart((next) => {
-      for (const { variant_id, quantity } of items) {
-        next.set(variant_id, Math.min(20, Math.max(next.get(variant_id) || 0, quantity)));
-      }
-    });
-    setChatbotOpen(false, false);
-    document.querySelector("#open-cart").click();
-  });
+  button.addEventListener("click", () => openSiteCart(items));
+  cancelAutoOpenCart();
+  openCartTimer = setTimeout(() => openSiteCart(items), OPEN_CART_DELAY_MS);
 }
+
+orderHint.querySelector("button").addEventListener("click", hideOrderHint);
+// Hide when the cart closes. The dialog's "close" event is a queued task that can arrive late (or, in a background
+// tab, not before the popover is still showing); its open attribute changes at once, so watch that as well.
+// (not named cartDialog: app.js declares that, and both classic scripts share one global scope)
+const orderHintCart = document.querySelector("#cart-dialog");
+orderHintCart.addEventListener("close", hideOrderHint);
+new MutationObserver(() => { if (!orderHintCart.open) hideOrderHint(); })
+  .observe(orderHintCart, { attributes: true, attributeFilter: ["open"] });
+document.addEventListener("pocket:order-placed", hideOrderHint);  // app.js, after the order is confirmed
 
 let chatThreadId = null;
 let chatBusy = false;
@@ -216,6 +258,7 @@ function setChatBusy(busy) {
 async function sendChatMessage(text) {
   const message = text.trim();
   if (!message || chatBusy) return;
+  cancelAutoOpenCart();  // a new message within the 3 seconds means the customer is not checking out yet
   addChatMessage(message, true);
   const bubble = addChatMessage("Đang trả lời…");
   bubble.classList.add("md");
@@ -226,7 +269,7 @@ async function sendChatMessage(text) {
   bubble.removeAttribute("aria-busy");
   if (reply) {
     renderAgentMessage(bubble, reply.answer);
-    if (reply.order_form && reply.cart?.length) addCheckoutButton(bubble, reply.cart);
+    if (reply.order_form && reply.cart?.length) startCheckout(bubble, reply.cart);
     return;
   }
   bubble.remove();

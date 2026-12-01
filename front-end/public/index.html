@@ -186,6 +186,13 @@
       </form>
       <p class="feedback" id="cart-status" role="status"></p>
     </div>
+    <!-- The agent's invitation, floating over the page corner while the order form is filled in (chatbot.js).
+         Inside the cart dialog so it stays clickable: the modal makes everything outside it inert. -->
+    <div id="order-hint" class="order-hint" popover="manual" role="status">
+      <span class="order-hint-avatar" aria-hidden="true">•••</span>
+      <p></p>
+      <button type="button" class="order-hint-close" aria-label="Ẩn lời nhắn">×</button>
+    </div>
   </dialog>
 
   <template id="product-template">
