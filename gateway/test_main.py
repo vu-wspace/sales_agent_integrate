@@ -61,6 +61,15 @@ class GatewayTests(unittest.TestCase):
         response = self.client.post("/chat/session", json={})
         self.assertEqual(response.status_code, 200)
         self.assertEqual((self.seen[0].method, str(self.seen[0].url)), ("POST", f"{main.AGENT_URL}/session"))
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_chat_session_does_not_forward_the_callers_body(self):
+        # end_thread_id would delete someone's conversation; customer_token would reveal a customer's name
+        self.client.post("/chat/session", content=b'{"end_thread_id": "victim", "customer_token": "c1.sig"}',
+                         headers={"Content-Type": "text/plain"})
+        upstream = self.seen[0]
+        self.assertEqual(upstream.content, b"{}")
+        self.assertEqual(upstream.headers["content-type"], "application/json")
 
     def test_internal_and_agent_only_routes_are_not_exposed(self):
         for method, path in [("GET", "/internal/catalog"), ("POST", "/order"), ("POST", "/session"),

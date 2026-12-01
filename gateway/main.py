@@ -2,9 +2,10 @@
 
 /api/*, /docs, /openapi.json  -> back-end (REST)
 POST /chat/stream             -> LangGraph agent, its Server-Sent Events streamed back as they arrive
-POST /chat/session            -> agent /session: greeting and thread_id for a new conversation
+POST /chat/session            -> agent /session with an empty body: greeting and thread_id for a new conversation
 
-Internal routes (back-end /internal/*, the agent's /order, /session...) are never forwarded.
+Internal routes (back-end /internal/*, the agent's /order...) are never forwarded. The agent's /session is reached
+only through /chat/session, without the caller's body.
 """
 import os
 from contextlib import asynccontextmanager
@@ -32,11 +33,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Pocket gateway", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
-async def forward(request: Request, url: str):
+async def forward(request: Request, url: str, json_body: bytes | None = None):
+    """Proxy the request to url and stream the answer back. json_body replaces the caller's body."""
     client: httpx.AsyncClient = request.app.state.client
+    headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP]
+    if json_body is not None:
+        headers = [(k, v) for k, v in headers if k.lower() != "content-type"] + [("content-type", "application/json")]
     upstream = client.build_request(
-        request.method, url, params=request.query_params, content=await request.body(),
-        headers=[(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP],
+        request.method, url, params=request.query_params,
+        content=await request.body() if json_body is None else json_body, headers=headers,
     )
     try:
         response = await client.send(upstream, stream=True)
@@ -72,5 +77,9 @@ async def chat_stream(request: Request):
 
 @app.post("/chat/session")
 async def chat_session(request: Request):
-    """New conversation: the agent's greeting (by name for a signed returning-customer token) and its thread_id."""
-    return await forward(request, f"{AGENT_URL}/session")
+    """New conversation: the agent's greeting and its thread_id.
+    The storefront sends {}; the caller's body is dropped so the public cannot pass end_thread_id (deletes a
+    conversation by id) or customer_token (returning-customer greeting with the customer's name)."""
+    response = await forward(request, f"{AGENT_URL}/session", json_body=b"{}")
+    response.headers["Cache-Control"] = "no-store"
+    return response

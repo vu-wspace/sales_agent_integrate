@@ -574,6 +574,10 @@ body:has(#back-to-top:not([hidden])) .chatbot { bottom: 72px; }
   background: #fff; color: var(--accent-dark); font-size: .78rem;
 }
 .chatbot-topics button:disabled { opacity: .55; }
+/* Touch screens: chips big enough for a finger */
+@media (pointer: coarse) {
+  .chatbot-topics button { min-height: 36px; padding-inline: 12px; font-size: .85rem; }
+}
 .chatbot-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin: 0; padding: 10px 12px; }
 .chatbot-form input { width: 100%; }
 .chatbot-form :is(input, button) { min-height: 44px; }
