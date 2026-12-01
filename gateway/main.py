@@ -3,6 +3,8 @@
 /api/*, /docs, /openapi.json  -> back-end (REST)
 POST /chat/stream             -> LangGraph agent, its Server-Sent Events streamed back as they arrive
 POST /chat/session            -> agent /session with an empty body: greeting and thread_id for a new conversation
+POST /chat/order-placed       -> agent /order/placed: thanks after the cart the agent opened was checked out
+POST /chat/order-cancel       -> agent /order/cancel: the customer cancelled that checkout
 
 Internal routes (back-end /internal/*, the agent's /order...) are never forwarded. The agent's /session is reached
 only through /chat/session, without the caller's body.
@@ -83,3 +85,17 @@ async def chat_session(request: Request):
     response = await forward(request, f"{AGENT_URL}/session", json_body=b"{}")
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.post("/chat/order-placed")
+async def chat_order_placed(request: Request):
+    """The cart the agent opened was checked out: {thread_id, order_id}. The agent reads the order from the back-end
+    and thanks the customer. It only writes to that thread."""
+    return await forward(request, f"{AGENT_URL}/order/placed")
+
+
+@app.post("/chat/order-cancel")
+async def chat_order_cancel(request: Request):
+    """The customer pressed "Hủy đặt hàng" in the chat: {thread_id}. The agent empties that thread's cart and answers
+    with a fixed message (no LLM call)."""
+    return await forward(request, f"{AGENT_URL}/order/cancel")

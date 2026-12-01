@@ -6,6 +6,7 @@ so only services on the compose network can reach it.
 import hmac
 import os
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from psycopg.rows import dict_row
@@ -128,6 +129,22 @@ def get_order(order_id: str):
     if not order:
         raise HTTPException(404, "Order not found")
     return order
+
+
+@router.get("/shop-orders/{order_id}")
+def get_shop_order(order_id: UUID):
+    """A website order (POST /api/orders): the chat's cart opens the site cart, and the agent thanks the customer
+    once the storefront reports the order. Stock was already taken by that order; the agent reads it live."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT o.recipient, o.total, COALESCE(SUM(i.quantity), 0)
+               FROM shop_orders o LEFT JOIN shop_order_items i ON i.order_id = o.id
+               WHERE o.id = %s GROUP BY o.id""",
+            (str(order_id),),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Order not found")
+    return {"order_id": str(order_id), "recipient": row[0], "total": row[1], "units": row[2]}
 
 
 @router.put("/agent-orders/{order_id}/email-status", status_code=204)

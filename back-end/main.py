@@ -66,7 +66,7 @@ def rate_zone(path):
         return "auth"
     if path.startswith("/api/orders"):
         return "orders"
-    if path in ("/chat/stream", "/chat/session"):  # each message is a paid LLM call (cloud_app.py forwards them)
+    if path in ("/chat/stream", "/chat/session", "/chat/order-placed", "/chat/order-cancel"):  # each message is a paid LLM call (cloud_app.py forwards them)
         return "chat"
     return None
 

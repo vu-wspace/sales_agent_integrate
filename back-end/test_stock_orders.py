@@ -518,6 +518,22 @@ class StockAndOrderTests(unittest.TestCase):
             disabled = self.client.get("/internal/catalog", headers={"X-Internal-Token": ""})
         self.assertEqual(disabled.status_code, 503)
 
+    def test_internal_api_reads_a_website_order_for_the_agent(self):
+        (vid, _), (other, _) = self.variants(2)
+        self.set_stock(vid, 50)
+        self.set_stock(other, 50)
+        placed = self.guest_order([(vid, 2), (other, 1)])
+        self.assertEqual(placed.status_code, 201, placed.text)
+        order_id = placed.json()["order_id"]
+        token = {"X-Internal-Token": "test-internal-token"}
+        found = self.client.get(f"/internal/shop-orders/{order_id}", headers=token)
+        self.assertEqual(found.status_code, 200, found.text)
+        self.assertEqual(found.json(), {"order_id": order_id, "recipient": "Guest Tester",
+                                        "total": placed.json()["total"], "units": 3})
+        self.assertEqual(self.client.get(f"/internal/shop-orders/{uuid.uuid4()}", headers=token).status_code, 404)
+        self.assertEqual(self.client.get("/internal/shop-orders/not-a-uuid", headers=token).status_code, 422)
+        self.assertEqual(self.client.get(f"/internal/shop-orders/{order_id}").status_code, 401)
+
     def test_internal_api_is_not_in_public_openapi(self):
         paths = self.client.get("/openapi.json").json()["paths"]
         self.assertFalse([p for p in paths if p.startswith("/internal")])

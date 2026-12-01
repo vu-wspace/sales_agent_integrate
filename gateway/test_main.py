@@ -71,6 +71,15 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(upstream.content, b"{}")
         self.assertEqual(upstream.headers["content-type"], "application/json")
 
+    def test_checkout_outcomes_go_to_the_agent_with_their_body(self):
+        for path, upstream_path, body in [("/chat/order-placed", "/order/placed", {"thread_id": "t", "order_id": "o"}),
+                                          ("/chat/order-cancel", "/order/cancel", {"thread_id": "t"})]:
+            with self.subTest(path=path):
+                self.seen.clear()
+                self.assertEqual(self.client.post(path, json=body).status_code, 200)
+                self.assertEqual(str(self.seen[0].url), f"{main.AGENT_URL}{upstream_path}")
+                self.assertEqual(json.loads(self.seen[0].content), body)
+
     def test_internal_and_agent_only_routes_are_not_exposed(self):
         for method, path in [("GET", "/internal/catalog"), ("POST", "/order"), ("POST", "/session"),
                              ("GET", "/api/../internal/catalog")]:

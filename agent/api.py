@@ -154,6 +154,9 @@ class QuoteResponse(BaseModel):
 class CancelRequest(BaseModel):
     thread_id: str = Field(min_length=1, max_length=100)
 
+class PlacedRequest(CancelRequest):
+    order_id: uuid.UUID  # đơn đặt trên website (POST /api/orders của back-end)
+
 class CancelResponse(BaseModel):
     thread_id: str
     answer: str
@@ -395,6 +398,28 @@ def new_session(req: SessionRequest, request: Request):
     agent.update_state({'configurable': {'thread_id': thread_id}}, values, as_node=AS_NODE)
     return SessionResponse(thread_id=thread_id, greeting=greeting, returning=True,
                            customer_token=pii.customer_token(customer_id))
+
+@app.post('/order/placed', response_model=CancelResponse)
+def order_placed(req: PlacedRequest, request: Request):
+    """Khách đặt xong trong giỏ hàng của website mà agent đã mở (show_order_form): trình duyệt báo mã đơn, agent đọc
+    đơn từ back-end qua API nội bộ (đơn có thật, tên người nhận), cảm ơn khách và ghi vào lịch sử hội thoại, rồi làm
+    trống giỏ của agent. Tồn kho đã trừ ngay trong đơn đó; công cụ của agent luôn đọc tồn kho mới từ back-end."""
+    try:
+        order = backend.get(f'/internal/shop-orders/{req.order_id}')
+    except backend.NotFound:
+        raise HTTPException(404, 'Không tìm thấy đơn hàng')
+    except backend.BackendError as e:
+        log.error('Không đọc được đơn hàng từ back-end', exc_info=e)
+        raise HTTPException(503, 'Back-end không sẵn sàng')
+    agent = request.app.state.agent
+    _touch(req.thread_id)
+    answer = f"Dạ, đơn **#{order['order_id'].upper()}** đã đặt thành công.\n\n{orders.thank_you(order['recipient'])}"
+    agent.update_state({'configurable': {'thread_id': req.thread_id}},
+                       {'messages': [HumanMessage('Đã đặt hàng trong giỏ hàng của website'), AIMessage(answer)],
+                        'cart': [], 'order_form': False, 'orders': [order['order_id']], 'cross_sell': None,
+                        'wanted': None},
+                       as_node=AS_NODE)
+    return CancelResponse(thread_id=req.thread_id, answer=answer)
 
 @app.post('/order/cancel', response_model=CancelResponse)
 def cancel_order(req: CancelRequest, request: Request):

@@ -62,6 +62,7 @@ class El {
   click() { this.clicks = (this.clicks || 0) + 1; this.dispatch("click", { target: this }); }
   showPopover() { if (this.popoverOpen) throw new DOMException("already open", "InvalidStateError"); this.popoverOpen = true; }
   hidePopover() { if (!this.popoverOpen) throw new DOMException("not open", "InvalidStateError"); this.popoverOpen = false; }
+  close() { this.open = false; this.dispatch("close"); }  // <dialog>
   focus() {}
   matches(selector) { return selector.split(",").some((s) => matchesChain(this, s.trim().split(/\s+/))); }
   closest(selector) { for (let e = this; e instanceof El; e = e.parent) if (e.matches(selector)) return e; return null; }
@@ -101,7 +102,9 @@ function buildPage() {
     h("button", { id: "chatbot-toggle" }),
     h("button", { id: "back-to-top" }),
     h("button", { id: "open-cart" }),
-    h("dialog", { id: "cart-dialog" }, h("div", { id: "order-hint" }, h("p"), h("button", {}, "×"))));
+    h("dialog", { id: "cart-dialog" }, h("button", { class: "close" }, "×"),
+      h("div", { id: "order-hint" }, h("p"), h("button", { class: "order-hint-close" }, "×"),
+        h("button", { class: "order-hint-cancel" }, "Hủy đặt hàng"))));
   root.querySelector("#chatbot").hidden = true;
   return root;
 }
@@ -297,8 +300,8 @@ const AGENT_CART = [{ variant_id: "SM-A07S-128-BLK", quantity: 1, price: 4190000
 const closingReply = () => sse(event({ type: "start", thread_id: "t1" }),
   event({ type: "done", answer: "Dạ, anh/chị điền form đặt hàng bên dưới giúp em nha.", order_form: true, cart: AGENT_CART }));
 
-async function closeSale() {
-  const p = load({ "/chat/stream": closingReply });
+async function closeSale(routes = {}) {
+  const p = load({ "/chat/stream": closingReply, ...routes });
   p.send("Chốt đơn giúp tôi");
   await tick();
   return p;
@@ -360,6 +363,82 @@ test("a reply without order_form opens nothing", async () => {
   await tick();
   assert.equal(p.timers.size, 0);
   assert.equal(p.lastBubble().querySelector("button"), null);
+});
+
+// ---------------------------------------------------------------- how the chat's checkout ends
+
+const THANKS = "Dạ, đơn **#ABC** đã đặt thành công.\n\nEm cảm ơn anh Minh nha.";
+const CANCELLED = "Dạ, em đã hủy yêu cầu đặt hàng rồi nha. Em cảm ơn anh/chị.";
+const checkoutButtons = (p) => p.page.querySelector("#chatbot-messages").querySelectorAll("div.chat-actions button");
+const cartOpenedByChat = async (routes) => {
+  const p = await closeSale(routes);
+  p.runTimers();  // the cart opens
+  await tick();
+  p.page.querySelector("#cart-dialog").open = true;
+  return p;
+};
+
+test("an order placed in the cart the chat opened is reported, thanked in the chat, and its buttons disabled", async () => {
+  const p = await cartOpenedByChat({ "/chat/order-placed": () => json(200, { thread_id: "t1", answer: THANKS }) });
+  p.document.dispatchEvent({ type: "pocket:order-placed", detail: { order_id: "abc" } });
+  await tick();
+  assert.deepEqual(JSON.parse(p.calls.find((c) => c.url === "/chat/order-placed").body), { thread_id: "t1", order_id: "abc" });
+  assert.equal(p.lastBubble().textContent, "Dạ, đơn #ABC đã đặt thành công.Em cảm ơn anh Minh nha.");
+  assert.deepEqual(checkoutButtons(p).map((b) => [b.textContent, b.disabled]),
+    [["Mở giỏ hàng để đặt", true], ["Hủy đặt hàng", true]]);
+  assert.ok(!p.page.querySelector("#order-hint").popoverOpen);
+  assert.ok(p.page.querySelector("#chatbot").hidden);  // the cart still shows its confirmation
+  p.page.querySelector("#cart-dialog").close();
+  p.runTimers();
+  assert.ok(!p.page.querySelector("#chatbot").hidden);  // the thanks is visible once the cart is closed
+  p.page.querySelector("#cart-dialog").close();  // a second close does not report or reopen anything
+  assert.equal(p.calls.filter((c) => c.url === "/chat/order-placed").length, 1);
+});
+
+test("an order placed without a checkout from the chat is not reported", async () => {
+  const p = load({ "/chat/order-placed": () => json(200, { answer: THANKS }) });
+  p.document.dispatchEvent({ type: "pocket:order-placed", detail: { order_id: "abc" } });
+  await tick();
+  assert.equal(p.calls.length, 0);
+});
+
+test("the thanks falls back to a fixed text when the agent cannot be reached", async () => {
+  const p = await cartOpenedByChat({ "/chat/order-placed": () => json(503, { detail: "down" }) });
+  p.document.dispatchEvent({ type: "pocket:order-placed", detail: { order_id: "abc" } });
+  await tick();
+  assert.equal(p.lastBubble().textContent, p.run("ORDER_THANKS_FALLBACK"));
+});
+
+test("Hủy đặt hàng in the chat cancels: no cart opening, agent's answer shown, buttons disabled", async () => {
+  const p = await closeSale({ "/chat/order-cancel": () => json(200, { thread_id: "t1", answer: CANCELLED }) });
+  checkoutButtons(p)[1].click();
+  await tick();
+  assert.deepEqual(JSON.parse(p.calls.find((c) => c.url === "/chat/order-cancel").body), { thread_id: "t1" });
+  assert.equal(p.lastBubble().textContent, CANCELLED);
+  assert.ok(checkoutButtons(p).every((b) => b.disabled));
+  p.runTimers();
+  await tick();
+  assert.equal(p.page.querySelector("#open-cart").clicks, undefined);  // the 3-second opening was cancelled
+});
+
+test("Hủy đặt hàng in the hint over the cart closes the cart and shows the answer in the chat", async () => {
+  const p = await cartOpenedByChat({ "/chat/order-cancel": () => json(200, { answer: CANCELLED }) });
+  p.page.querySelector("#order-hint").querySelector(".order-hint-cancel").click();
+  await tick();
+  assert.ok(!p.page.querySelector("#cart-dialog").open);
+  assert.ok(!p.page.querySelector("#order-hint").popoverOpen);
+  p.runTimers();
+  assert.ok(!p.page.querySelector("#chatbot").hidden);
+  assert.equal(p.lastBubble().textContent, CANCELLED);
+});
+
+test("cancelling while the order is being submitted does nothing", async () => {
+  const p = await cartOpenedByChat({ "/chat/order-cancel": () => json(200, { answer: CANCELLED }) });
+  p.page.querySelector("#cart-dialog").querySelector(".close").disabled = true;  // app.js, during submit
+  p.page.querySelector("#order-hint").querySelector(".order-hint-cancel").click();
+  await tick();
+  assert.equal(p.calls.filter((c) => c.url === "/chat/order-cancel").length, 0);
+  assert.ok(checkoutButtons(p).every((b) => !b.disabled));
 });
 
 // ---------------------------------------------------------------- SSE reply parsing

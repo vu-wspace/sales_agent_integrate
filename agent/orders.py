@@ -14,8 +14,9 @@ log = logging.getLogger(__name__)
 FULFILLMENT = {'delivery': 'Giao tận nơi', 'pickup': 'Nhận tại cửa hàng'}
 PAYMENT = {'cod': 'Thanh toán khi nhận hàng', 'bank_transfer': 'Chuyển khoản', 'installment': 'Trả góp'}
 CALLBACK_NOTE = 'Nhân viên cửa hàng sẽ gọi điện xác nhận đơn trước khi giao.'
-CANCEL_MESSAGE = ('Dạ, thật tiếc quá, em đã hủy yêu cầu đặt hàng của anh/chị rồi nha. '
-                  'Anh/chị có cần em hỗ trợ hay tư vấn gì thêm nữa không?')
+CANCEL_MESSAGE = ('Dạ, em đã hủy yêu cầu đặt hàng của anh/chị rồi nha. Em cảm ơn anh/chị đã quan tâm đến sản phẩm '
+                  'bên em. Anh/chị cần em tư vấn thêm máy khác, so sánh giá hay hỏi về bảo hành, trả góp thì cứ '
+                  'nhắn em nha.')
 THANKS_FALLBACK = 'Dạ, em cảm ơn anh/chị đã tin tưởng chọn bên em nha. Chúc anh/chị một ngày vui vẻ!'
 THANKS_PROMPT = dedent("""
     Bạn là nhân viên bán hàng của cửa hàng điện thoại. Khách vừa đặt hàng xong, phần tóm tắt đơn đã gửi cho khách.

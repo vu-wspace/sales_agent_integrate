@@ -47,6 +47,14 @@ if AGENT_URL:
         # Empty body, as the gateway: the caller's customer_token is not passed on
         return await _forward("/session", b"{}")
 
+    @_chat.post("/chat/order-placed", include_in_schema=False)
+    async def chat_order_placed(request: Request):
+        return await _forward("/order/placed", await request.body())
+
+    @_chat.post("/chat/order-cancel", include_in_schema=False)
+    async def chat_order_cancel(request: Request):
+        return await _forward("/order/cancel", await request.body())
+
     app.router.routes[0:0] = _chat.routes  # ahead of the storefront mounted at "/", which would answer 405
 
 __all__ = ["app"]

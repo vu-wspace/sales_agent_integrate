@@ -144,11 +144,19 @@ function renderAgentMessage(bubble, text) {
 // When the agent closes a sale (order_form), the chat shows ORDER_FORM_MESSAGE, and OPEN_CART_DELAY_MS later the
 // agent's cart is copied into the site cart and the cart opens, where checkout already exists. The same message
 // then floats over the cart (#order-hint) until the order is placed or the cart is closed.
+// The checkout ends in one of two ways, each reported to the agent, which answers in the chat and empties its cart:
+// the order is placed (app.js "pocket:order-placed" -> /chat/order-placed: thanks) or the customer presses
+// "Hủy đặt hàng" (-> /chat/order-cancel). Either way its buttons are disabled.
 const ORDER_FORM_MESSAGE = "Dạ, anh/chị điền thông tin nhận hàng vào form bên dưới để em lên đơn ngay nha.";
 const OPEN_CART_DELAY_MS = 3000;
+// Used only when the agent cannot be reached; the agent's own texts are in agent/orders.py
+const ORDER_THANKS_FALLBACK = "Dạ, em cảm ơn anh/chị đã đặt hàng bên em nha. Bên em sẽ gọi xác nhận trước khi giao.";
+const CANCEL_FALLBACK = "Dạ, em đã hủy yêu cầu đặt hàng rồi nha. Em cảm ơn anh/chị, cần tư vấn thêm gì cứ nhắn em nha.";
 const orderHint = document.querySelector("#order-hint");
 let openCartTimer = null;
 let orderHintShown = false;
+let checkoutButtons = null;  // the pending checkout's buttons in the chat, null when none
+let revealChatAfterCart = false;
 
 function showOrderHint() {
   orderHint.querySelector("p").textContent = ORDER_FORM_MESSAGE;
@@ -180,24 +188,86 @@ async function openSiteCart(items) {
 
 function startCheckout(bubble, items) {
   renderAgentMessage(bubble, ORDER_FORM_MESSAGE);
-  // Also a button: open the cart now, or again after closing it
-  const button = bubble.appendChild(document.createElement("button"));
-  button.type = "button";
-  button.textContent = "Mở giỏ hàng để đặt";
-  button.addEventListener("click", () => openSiteCart(items));
-  cancelAutoOpenCart();
+  endCheckout();  // an earlier checkout still pending is replaced by this one
+  // Also buttons: open the cart now (or again after closing it), or cancel
+  const actions = bubble.appendChild(document.createElement("div"));
+  actions.className = "chat-actions";
+  const open = actions.appendChild(document.createElement("button"));
+  open.type = "button";
+  open.textContent = "Mở giỏ hàng để đặt";
+  open.addEventListener("click", () => openSiteCart(items));
+  const cancel = actions.appendChild(document.createElement("button"));
+  cancel.type = "button";
+  cancel.className = "secondary";
+  cancel.textContent = "Hủy đặt hàng";
+  cancel.addEventListener("click", cancelCheckout);
+  checkoutButtons = [open, cancel];
   openCartTimer = setTimeout(() => openSiteCart(items), OPEN_CART_DELAY_MS);
 }
 
-orderHint.querySelector("button").addEventListener("click", hideOrderHint);
+// Ends the pending checkout: no more auto-open, hint hidden, buttons disabled. False when there was none.
+function endCheckout() {
+  cancelAutoOpenCart();
+  hideOrderHint();
+  if (!checkoutButtons) return false;
+  checkoutButtons.forEach((button) => { button.disabled = true; });
+  checkoutButtons = null;
+  return true;
+}
+
+// Tell the agent how the checkout ended and show its answer (or the fallback) as a new chat message
+async function reportCheckout(path, body, fallback) {
+  const bubble = addChatMessage("Đang trả lời…");
+  bubble.classList.add("md");
+  let answer = fallback;
+  try {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (response.ok) answer = (await response.json()).answer || fallback;
+  } catch {
+    // agent unreachable: the fallback text
+  }
+  renderAgentMessage(bubble, answer);
+}
+
+// Opened after the current click is done: the document click handler below closes the chat on clicks outside it
+function revealChat() {
+  setTimeout(() => setChatbotOpen(true, false));
+}
+
+function cancelCheckout() {
+  if (orderHintCart.querySelector(".close")?.disabled) return;  // the order is being submitted (app.js)
+  if (!endCheckout()) return;
+  if (orderHintCart.open) orderHintCart.close();  // pressed in the hint floating over the cart
+  reportCheckout("/chat/order-cancel", { thread_id: chatThreadId }, CANCEL_FALLBACK);
+  revealChat();
+}
+
+orderHint.querySelector(".order-hint-close").addEventListener("click", hideOrderHint);
+orderHint.querySelector(".order-hint-cancel").addEventListener("click", cancelCheckout);
 // Hide when the cart closes. The dialog's "close" event is a queued task that can arrive late (or, in a background
 // tab, not before the popover is still showing); its open attribute changes at once, so watch that as well.
 // (not named cartDialog: app.js declares that, and both classic scripts share one global scope)
 const orderHintCart = document.querySelector("#cart-dialog");
-orderHintCart.addEventListener("close", hideOrderHint);
-new MutationObserver(() => { if (!orderHintCart.open) hideOrderHint(); })
+function onCartClosed() {
+  hideOrderHint();
+  if (!revealChatAfterCart) return;
+  revealChatAfterCart = false;  // the agent's thanks is waiting in the chat
+  revealChat();
+}
+orderHintCart.addEventListener("close", onCartClosed);
+new MutationObserver(() => { if (!orderHintCart.open) onCartClosed(); })
   .observe(orderHintCart, { attributes: true, attributeFilter: ["open"] });
-document.addEventListener("pocket:order-placed", hideOrderHint);  // app.js, after the order is confirmed
+// app.js, after the order is confirmed in the cart. Only an order from the cart the agent opened is reported.
+document.addEventListener("pocket:order-placed", (event) => {
+  const orderId = event.detail?.order_id;
+  if (!endCheckout() || !orderId) return;
+  revealChatAfterCart = true;  // the cart now shows the confirmation; the chat opens once it is closed
+  reportCheckout("/chat/order-placed", { thread_id: chatThreadId, order_id: orderId }, ORDER_THANKS_FALLBACK);
+});
 
 let chatThreadId = null;
 let chatBusy = false;

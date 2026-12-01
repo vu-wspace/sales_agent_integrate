@@ -604,7 +604,8 @@ function showOrderConfirmation(order) {
   discount.textContent = order.discount ? `−${money.format(order.discount)}` : "";
   $("#order-confirmation").hidden = false;
   $("#order-confirmation-title").focus();
-  document.dispatchEvent(new CustomEvent("pocket:order-placed"));  // chatbot.js hides its order hint
+  // chatbot.js: hides its order hint, and tells the agent when the chat opened this cart
+  document.dispatchEvent(new CustomEvent("pocket:order-placed", { detail: { order_id: order.order_id } }));
 }
 
 checkout.elements.promo_code.addEventListener("input", () => {

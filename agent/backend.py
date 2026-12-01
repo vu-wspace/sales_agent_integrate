@@ -14,6 +14,11 @@ class Conflict(Exception):
     """Back-end trả 409: lý do cho khách (hết hàng, mã khuyến mãi không dùng được...), giữ nguyên câu chữ."""
 
 
+class NotFound(BackendError):
+    """Back-end trả 404: không có bản ghi (vd mã đơn trình duyệt gửi lên không tồn tại). Là BackendError nên chỗ
+    nào chỉ bắt BackendError vẫn xử lý như trước."""
+
+
 def request(method: str, path: str, **kwargs):
     try:
         r = _client.request(method, path, **kwargs)
@@ -21,6 +26,8 @@ def request(method: str, path: str, **kwargs):
         raise BackendError(f'{method} {path}: {type(e).__name__}') from e
     if r.status_code == 409:
         raise Conflict(r.json().get('detail', 'Không thực hiện được yêu cầu.'))
+    if r.status_code == 404:
+        raise NotFound(f'{method} {path}')
     if r.status_code >= 400:
         raise BackendError(f'{method} {path}: HTTP {r.status_code}')
     return r.json() if r.content else None
