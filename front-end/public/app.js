@@ -557,7 +557,6 @@ function renderCart() {
   checkout.hidden = empty || hasStockIssue;  // guests can order too; signing in is optional
   checkout.querySelector('button[type="submit"]').disabled = ordering || quoteBusy || cartBusy > 0;
   $("#check-promo").disabled = ordering || quoteBusy || cartBusy > 0;
-  $("#cart-login").hidden = empty || Boolean(customer);
 }
 
 $("#open-cart").addEventListener("click", () => {
@@ -575,10 +574,6 @@ $("#continue-shopping").addEventListener("click", () => cartDialog.close());
 $("#browse-from-cart").addEventListener("click", () => {
   cartDialog.close();
   if (location.hash === "#dien-thoai") renderRoute(true);
-});
-$("#cart-login").addEventListener("click", () => {
-  cartDialog.close();
-  openAccount();
 });
 
 const promoErrors = {

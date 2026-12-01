@@ -419,8 +419,7 @@ dialog::backdrop { background: #17102788; }
   background: var(--tint-strong); color: var(--accent-dark);
 }
 .checkout-promo-control :focus-visible { position: relative; outline-offset: -2px; }
-#checkout, #cart-login.button { margin-top: 16px; }
-#cart-login.button { display: flex; width: fit-content; max-width: 100%; margin-inline: auto; }
+#checkout { margin-top: 16px; }
 
 .order-confirmation {
   display: grid; gap: 16px; padding: 16px;
