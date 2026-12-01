@@ -166,7 +166,6 @@
           <tr class="cart-total"><th scope="row" colspan="2" id="cart-total-label">Tạm tính</th><td id="cart-total"></td><td></td></tr>
         </tfoot>
       </table>
-      <button type="button" id="cart-login" class="button" hidden>Đăng nhập để đặt hàng</button>
       <form id="checkout" hidden>
         <div class="checkout-contact">
           <label>Người nhận<input name="recipient" autocomplete="name" maxlength="100" required></label>
@@ -185,6 +184,13 @@
         <button class="button" type="submit">Đặt hàng (COD)</button>
       </form>
       <p class="feedback" id="cart-status" role="status"></p>
+    </div>
+    <!-- The agent's invitation, floating over the page corner while the order form is filled in (chatbot.js).
+         Inside the cart dialog so it stays clickable: the modal makes everything outside it inert. -->
+    <div id="order-hint" class="order-hint" popover="manual" role="status">
+      <span class="order-hint-avatar" aria-hidden="true">•••</span>
+      <p></p>
+      <button type="button" class="order-hint-close" aria-label="Ẩn lời nhắn">×</button>
     </div>
   </dialog>
 

@@ -554,10 +554,9 @@ function renderCart() {
   $("#cart-discount").textContent = discount ? `−${money.format(discount)}` : "";
   $("#cart-total-label").textContent = cartQuote?.subtotal === total ? "Tổng cộng" : "Tạm tính";
   $("#cart-total").textContent = money.format(total - discount);
-  checkout.hidden = empty || !customer || hasStockIssue;
+  checkout.hidden = empty || hasStockIssue;  // guests can order too; signing in is optional
   checkout.querySelector('button[type="submit"]').disabled = ordering || quoteBusy || cartBusy > 0;
   $("#check-promo").disabled = ordering || quoteBusy || cartBusy > 0;
-  $("#cart-login").hidden = empty || Boolean(customer);
 }
 
 $("#open-cart").addEventListener("click", () => {
@@ -576,10 +575,6 @@ $("#browse-from-cart").addEventListener("click", () => {
   cartDialog.close();
   if (location.hash === "#dien-thoai") renderRoute(true);
 });
-$("#cart-login").addEventListener("click", () => {
-  cartDialog.close();
-  openAccount();
-});
 
 const promoErrors = {
   promo_unknown: "Mã khuyến mãi không tồn tại.",
@@ -588,6 +583,7 @@ const promoErrors = {
   promo_ineligible: "Giỏ hàng chưa đáp ứng điều kiện áp dụng mã.",
   promo_limit: "Mã khuyến mãi đã hết lượt sử dụng.",
   price_changed: "Tổng tiền đã thay đổi. Hãy tính lại ưu đãi trước khi đặt.",
+  guest_quantity_limit: "Đặt không cần đăng nhập: tối đa 3 máy mỗi phiên bản và 10 sản phẩm mỗi đơn. Đăng nhập để đặt nhiều hơn.",
 };
 
 function orderItems() {
@@ -603,6 +599,7 @@ function showOrderConfirmation(order) {
   discount.textContent = order.discount ? `−${money.format(order.discount)}` : "";
   $("#order-confirmation").hidden = false;
   $("#order-confirmation-title").focus();
+  document.dispatchEvent(new CustomEvent("pocket:order-placed"));  // chatbot.js hides its order hint
 }
 
 checkout.elements.promo_code.addEventListener("input", () => {
@@ -618,7 +615,7 @@ checkout.elements.promo_code.addEventListener("keydown", (event) => {
   $("#check-promo").click();
 });
 $("#check-promo").addEventListener("click", async () => {
-  if (!customer || !cart.size || cartBusy || ordering || quoteBusy) return;
+  if (!cart.size || cartBusy || ordering || quoteBusy) return;
   const output = $("#quote");
   quoteBusy = true;
   cartQuote = null;
@@ -642,15 +639,17 @@ $("#check-promo").addEventListener("click", async () => {
 
 checkout.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (ordering || quoteBusy || cartBusy || !customer || !cart.size) return;
+  if (ordering || quoteBusy || cartBusy || !cart.size) return;
   const submit = checkout.querySelector('button[type="submit"]');
   const status = $("#cart-status");
   const details = Object.fromEntries(new FormData(checkout));
   details.email = (details.email || "").trim() || null;
   const items = orderItems();
-  const signature = JSON.stringify([customer.id, details, items]);
+  const signature = JSON.stringify([customer?.id ?? null, details, items]);
   if (pendingOrder?.signature !== signature) {
-    pendingOrder = { signature, id: crypto.randomUUID(), total: cartQuote?.total };
+    // The total is quoted again below with the phone: per-customer promotion limits count by phone, so a quote
+    // without it (the "Tính ưu đãi" button) can price differently from the order
+    pendingOrder = { signature, id: crypto.randomUUID(), total: undefined };
   }
   ordering = true;
   checkout.elements.promo_code.readOnly = true;
@@ -661,7 +660,16 @@ checkout.addEventListener("submit", async (event) => {
   let confirmed = false;
   try {
     if (pendingOrder.total === undefined) {
-      const quote = await api("/api/orders/quote", "POST", { items, promo_code: details.promo_code });
+      const quote = await api("/api/orders/quote", "POST", {
+        items, promo_code: details.promo_code, phone: details.phone,
+      });
+      if (cartQuote && quote.total !== cartQuote.total) {
+        // Never order at a price the customer has not seen: show the new total and let them submit again
+        cartQuote = quote;
+        $("#quote").textContent = quote.discount ? "Đã áp dụng ưu đãi." : "Giỏ hàng chưa có ưu đãi.";
+        status.textContent = "Ưu đãi đã được tính lại theo số điện thoại. Kiểm tra tổng tiền rồi bấm Đặt hàng.";
+        return;
+      }
       pendingOrder.total = quote.total;
     }
     const order = await api("/api/orders", "POST", {
@@ -685,8 +693,11 @@ checkout.addEventListener("submit", async (event) => {
     showOrderConfirmation(order);
   } catch (error) {
     if (error.status === 401) {
+      // Expired sign-in: drop it. Ordering again goes through as a guest, or the customer can sign in first.
       saveSession(null, null);
-      status.textContent = "Phiên đã hết hạn. Vui lòng đăng nhập lại.";
+      status.textContent = "Phiên đăng nhập đã hết hạn. Bấm Đặt hàng để đặt không cần đăng nhập, hoặc đăng nhập lại.";
+    } else if (error.status === 429) {
+      status.textContent = "Bạn đang đặt hàng hơi nhanh. Vui lòng chờ một phút rồi thử lại.";
     } else if (promoErrors[error.detail]) {
       status.textContent = promoErrors[error.detail];
     } else if (error.status === 409) {
@@ -883,7 +894,7 @@ async function showPromotions() {
       card.append(element("p", "Phạm vi · " + (scopes[offer.scope] || offer.scope_value)));
       if (offer.min_order) card.append(element("p", "Đơn tối thiểu · " + money.format(offer.min_order)));
       if (offer.max_discount) card.append(element("p", "Giảm tối đa · " + money.format(offer.max_discount)));
-      if (offer.per_customer_limit) card.append(element("p", offer.per_customer_limit + " lượt mỗi tài khoản"));
+      if (offer.per_customer_limit) card.append(element("p", offer.per_customer_limit + " lượt mỗi khách"));
       if (offer.usage_limit) card.append(element("p", "Giới hạn " + offer.usage_limit + " lượt toàn chương trình"));
       const date = (value) => dates.format(new Date(value));
       card.append(element("p", date(offer.starts_at) + " – " + date(offer.ends_at)));

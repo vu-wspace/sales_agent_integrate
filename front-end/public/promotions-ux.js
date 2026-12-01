@@ -137,7 +137,7 @@
         p.remove();
         return;
       }
-      if (/lượt mỗi tài khoản/i.test(t)) { p.dataset.order = '3'; return; }
+      if (/lượt mỗi (khách|tài khoản)/i.test(t)) { p.dataset.order = '3'; return; }
       if (/^giới hạn/i.test(t)) {
         p.textContent = t.replace(/^giới hạn\s*(\d[\d.]*)\s*lượt toàn chương trình/i, 'Chỉ $1 lượt cho cả chương trình');
         p.dataset.order = '4';
@@ -256,7 +256,7 @@
     sub.textContent = sub.textContent.replace(/ưu đãi mẫu/i, 'Ưu đãi đang có');
     const hint = document.createElement('p');
     hint.className = 'promo-hint';
-    hint.textContent = 'Sao chép mã rồi dán vào ô “Mã khuyến mãi” ở bước đặt hàng (cần đăng nhập). Ưu đãi “Tự động áp dụng” không cần nhập mã.';
+    hint.textContent = 'Sao chép mã rồi dán vào ô “Mã khuyến mãi” ở bước đặt hàng. Ưu đãi “Tự động áp dụng” không cần nhập mã.';
     sub.after(hint);
   }
 

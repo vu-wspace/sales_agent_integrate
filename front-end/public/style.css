@@ -419,8 +419,7 @@ dialog::backdrop { background: #17102788; }
   background: var(--tint-strong); color: var(--accent-dark);
 }
 .checkout-promo-control :focus-visible { position: relative; outline-offset: -2px; }
-#checkout, #cart-login.button { margin-top: 16px; }
-#cart-login.button { display: flex; width: fit-content; max-width: 100%; margin-inline: auto; }
+#checkout { margin-top: 16px; }
 
 .order-confirmation {
   display: grid; gap: 16px; padding: 16px;
@@ -561,6 +560,32 @@ body:has(#back-to-top:not([hidden])) .chatbot { bottom: 72px; }
 .chat-message.md button {
   display: block; margin-top: 8px; padding: 6px 12px;
   border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700;
+}
+/* The agent's invitation floating over the cart while the order form is filled in (chatbot.js showOrderHint).
+   A popover inside the cart dialog: drawn in the top layer (not clipped by the dialog) and not made inert by the
+   modal. Bottom-right where the chatbot was, clear of the centred cart. */
+.order-hint {
+  inset: auto 18px 18px auto; margin: 0;             /* undo the popover's centring */
+  width: min(320px, calc(100% - 36px)); padding: 12px 14px;
+  border: 1px solid #d9cdef; border-radius: 14px 14px 4px 14px;
+  background: var(--tint-strong); color: var(--ink);
+  box-shadow: 0 12px 32px #201a3540;
+  font-size: .92rem;
+}
+.order-hint:popover-open { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.order-hint-avatar {
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--accent); color: #fff; font-size: .7rem; letter-spacing: 1px;
+}
+.order-hint p { margin: 4px 0 0; }
+.order-hint-close {
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink); font-size: 1.2rem; line-height: 1;
+}
+.order-hint-close:hover { background: #ffffff80; }
+/* Phones: the cart fills the screen and its order button is at the bottom, so float at the top instead */
+@media (max-width: 680px) {
+  .order-hint { inset: 12px 12px auto 12px; width: auto; border-radius: 14px 14px 14px 4px; }
 }
 /* Hints above the input (one per policy + Khuyến mãi): one row that scrolls sideways, so they never push the
    messages up */

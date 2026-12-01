@@ -72,6 +72,8 @@ def initialize_schema(db):
         CREATE INDEX IF NOT EXISTS shop_items_variant ON shop_order_items(variant_id);
         -- false: not yet subtracted from variants.stock (orders from before stock was decremented, or migrate_sqlite.py)
         ALTER TABLE shop_order_items ADD COLUMN IF NOT EXISTS stock_applied BOOLEAN NOT NULL DEFAULT false;
+        -- Guest checkout: website orders without an account have account_id NULL
+        ALTER TABLE shop_orders ALTER COLUMN account_id DROP NOT NULL;
         CREATE TABLE IF NOT EXISTS shop_order_promotions (
             order_id TEXT PRIMARY KEY REFERENCES shop_orders(id),
             account_id BIGINT NOT NULL,
@@ -81,6 +83,8 @@ def initialize_schema(db):
             discount BIGINT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS shop_promotions_usage ON shop_order_promotions(promo_id, account_id);
+        ALTER TABLE shop_order_promotions ALTER COLUMN account_id DROP NOT NULL;  -- guest checkout
+        CREATE INDEX IF NOT EXISTS shop_orders_phone ON shop_orders(phone);  -- guests' per-customer promo limits
         CREATE TABLE IF NOT EXISTS policies (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,

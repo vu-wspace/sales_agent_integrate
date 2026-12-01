@@ -59,6 +59,9 @@ class El {
   set textContent(v) { this.replaceChildren(String(v)); }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   dispatch(type, event = {}) { for (const fn of this.listeners[type] || []) fn({ preventDefault() {}, ...event }); }
+  click() { this.clicks = (this.clicks || 0) + 1; this.dispatch("click", { target: this }); }
+  showPopover() { if (this.popoverOpen) throw new DOMException("already open", "InvalidStateError"); this.popoverOpen = true; }
+  hidePopover() { if (!this.popoverOpen) throw new DOMException("not open", "InvalidStateError"); this.popoverOpen = false; }
   focus() {}
   matches(selector) { return selector.split(",").some((s) => matchesChain(this, s.trim().split(/\s+/))); }
   closest(selector) { for (let e = this; e instanceof El; e = e.parent) if (e.matches(selector)) return e; return null; }
@@ -96,7 +99,9 @@ function buildPage() {
         h("button", { "data-hint": "promotions", "data-question": "Bên mình đang có khuyến mãi gì?" }, "Khuyến mãi")),
       h("form", { id: "chatbot-form" }, h("input", { id: "chatbot-input" }), h("button", { type: "submit" }, "Gửi"))),
     h("button", { id: "chatbot-toggle" }),
-    h("button", { id: "back-to-top" }));
+    h("button", { id: "back-to-top" }),
+    h("button", { id: "open-cart" }),
+    h("dialog", { id: "cart-dialog" }, h("div", { id: "order-hint" }, h("p"), h("button", {}, "×"))));
   root.querySelector("#chatbot").hidden = true;
   return root;
 }
@@ -120,11 +125,13 @@ const SESSION = { thread_id: "t-session", greeting: "Dạ, em chào anh/chị nh
 function load(routes = {}) {
   const page = buildPage();
   const calls = [];
+  const docListeners = {};
   const document = {
     querySelector: (s) => page.querySelector(s),
     querySelectorAll: (s) => page.querySelectorAll(s),
     createElement: (tag) => new El(tag),
-    addEventListener() {},
+    addEventListener: (type, fn) => (docListeners[type] ||= []).push(fn),
+    dispatchEvent: (event) => { for (const fn of docListeners[event.type] || []) fn(event); },
   };
   const fetch = async (url, opts = {}) => {
     calls.push({ url, body: opts.body });
@@ -132,13 +139,46 @@ function load(routes = {}) {
     if (!route) throw new TypeError(`no route for ${url}`);
     return route(opts);
   };
-  const ctx = vm.createContext({ document, fetch, console, setTimeout, Response, ReadableStream, TextDecoderStream, TextEncoder });
+  // Fake clock: chatbot.js timers only run when the test calls runTimers()
+  const timers = new Map();
+  let nextTimer = 0;
+  const setTimeout = (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; };
+  const clearTimeout = (id) => timers.delete(id);
+  const runTimers = () => { const due = [...timers.values()]; timers.clear(); for (const t of due) t.fn(); return due.map((t) => t.ms); };
+  // app.js's updateCart: applies the change to a Map, like the real one
+  const siteCart = new Map();
+  const updateCart = async (change) => { change(siteCart); };
+  // MutationObserver: the test calls attributeChanged(el) after changing an attribute such as dialog.open
+  const observers = [];
+  class MutationObserver {
+    constructor(fn) { this.fn = fn; }
+    observe(target) { observers.push({ target, fn: this.fn }); }
+  }
+  const attributeChanged = (el) => { for (const o of observers) if (o.target === el) o.fn([]); };
+  const ctx = vm.createContext({ document, fetch, console, setTimeout, clearTimeout, updateCart, MutationObserver, Response,
+    ReadableStream, TextDecoderStream, TextEncoder });
   vm.runInContext(SOURCE, ctx);
   const run = (code) => vm.runInContext(code, ctx);
   const firstBubble = () => page.querySelector("#chatbot-messages").querySelector(".chat-message").textContent;
+  const lastBubble = () => page.querySelector("#chatbot-messages").querySelectorAll(".chat-message").at(-1);
   const chips = () => page.querySelector("#chatbot-topics").querySelectorAll("button");
-  return { page, calls, run, firstBubble, chips, open: () => run("setChatbotOpen(true)"), close: () => run("setChatbotOpen(false)") };
+  const send = (text) => { page.querySelector("#chatbot-input").value = text; page.querySelector("#chatbot-form").dispatch("submit"); };
+  return { page, calls, run, firstBubble, lastBubble, chips, send, timers, runTimers, siteCart, document, attributeChanged,
+    open: () => run("setChatbotOpen(true)"), close: () => run("setChatbotOpen(false)") };
 }
+
+// ---------------------------------------------------------------- page scripts share one global scope
+
+test("chatbot.js declares no top-level name that another page script already declares", () => {
+  // Classic <script>s share the global lexical scope: a second `const x` is a SyntaxError that stops the whole file
+  const topLevel = (file) => new Set([...readFileSync(new URL(`../public/${file}`, import.meta.url), "utf8")
+    .matchAll(/^(?:const|let|var|class|(?:async\s+)?function\*?)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]));
+  const mine = topLevel("chatbot.js");
+  for (const other of ["app.js", "promotions-ux.js"]) {
+    const clashes = [...topLevel(other)].filter((name) => mine.has(name));
+    assert.deepEqual(clashes, [], `chatbot.js and ${other} both declare ${clashes.join(", ")}`);
+  }
+});
 
 // ---------------------------------------------------------------- policy hint labels
 
@@ -248,6 +288,78 @@ test("clicking a hint sends its full question", async () => {
   await tick();
   const sent = JSON.parse(p.calls.find((c) => c.url === "/chat/stream").body);
   assert.deepEqual(sent, { message: "Cho em hỏi về chính sách đổi trả", thread_id: "t-session" });
+});
+
+// ---------------------------------------------------------------- checkout from the chat
+
+const INVITE = "Dạ, anh/chị điền thông tin nhận hàng vào form bên dưới để em lên đơn ngay nha.";
+const AGENT_CART = [{ variant_id: "SM-A07S-128-BLK", quantity: 1, price: 4190000, name: "Galaxy A07s" }];
+const closingReply = () => sse(event({ type: "start", thread_id: "t1" }),
+  event({ type: "done", answer: "Dạ, anh/chị điền form đặt hàng bên dưới giúp em nha.", order_form: true, cart: AGENT_CART }));
+
+async function closeSale() {
+  const p = load({ "/chat/stream": closingReply });
+  p.send("Chốt đơn giúp tôi");
+  await tick();
+  return p;
+}
+
+test("closing a sale shows the invitation in the chat and opens the cart 3 seconds later", async () => {
+  const p = await closeSale();
+  const hint = p.page.querySelector("#order-hint");
+  assert.equal(p.lastBubble().querySelector("p").textContent, INVITE);
+  assert.equal(p.page.querySelector("#open-cart").clicks, undefined);  // not yet: the customer reads the reply first
+  assert.ok(!hint.popoverOpen);
+  assert.deepEqual(p.runTimers(), [3000]);
+  await tick();
+  assert.deepEqual([...p.siteCart], [["SM-A07S-128-BLK", 1]]);  // agent's cart copied into the site cart
+  assert.equal(p.page.querySelector("#open-cart").clicks, 1);
+  assert.ok(p.page.querySelector("#chatbot").hidden);
+  assert.ok(hint.popoverOpen);  // the invitation floats over the cart
+  assert.equal(hint.querySelector("p").textContent, INVITE);
+});
+
+test("the floating invitation hides when the order is placed, the cart closes, or the customer dismisses it", async () => {
+  for (const finish of [
+    (p) => p.document.dispatchEvent({ type: "pocket:order-placed" }),
+    (p) => p.page.querySelector("#cart-dialog").dispatch("close"),
+    (p) => {  // the dialog loses its open attribute before (or without) its close event arriving
+      const dialog = p.page.querySelector("#cart-dialog");
+      dialog.open = false;
+      p.attributeChanged(dialog);
+    },
+    (p) => p.page.querySelector("#order-hint").querySelector("button").click(),
+  ]) {
+    const p = await closeSale();
+    p.runTimers();
+    await tick();
+    finish(p);
+    assert.ok(!p.page.querySelector("#order-hint").popoverOpen);
+    p.page.querySelector("#cart-dialog").dispatch("close");  // closing afterwards must not throw
+  }
+});
+
+test("a new message within the 3 seconds cancels opening the cart", async () => {
+  const p = await closeSale();
+  p.send("À khoan, cho tôi hỏi thêm");
+  assert.equal(p.timers.size, 0);
+});
+
+test("the button opens the cart at once and the timer does not open it a second time", async () => {
+  const p = await closeSale();
+  p.lastBubble().querySelector("button").click();
+  await tick();
+  assert.equal(p.page.querySelector("#open-cart").clicks, 1);
+  assert.equal(p.timers.size, 0);
+  assert.ok(p.page.querySelector("#order-hint").popoverOpen);
+});
+
+test("a reply without order_form opens nothing", async () => {
+  const p = load({ "/chat/stream": () => sse(event({ type: "done", answer: "Dạ, iPhone 16 còn hàng nha." })) });
+  p.send("iPhone 16 còn không?");
+  await tick();
+  assert.equal(p.timers.size, 0);
+  assert.equal(p.lastBubble().querySelector("button"), null);
 });
 
 // ---------------------------------------------------------------- SSE reply parsing

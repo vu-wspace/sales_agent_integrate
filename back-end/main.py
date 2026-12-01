@@ -9,12 +9,12 @@ from uuid import UUID
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 import agent_orders
 import pii
 import policies as policy_store
-from auth_service.main import router, session
+from auth_service.main import optional_session, router, session
 from catalog import read_catalog, seed_catalog
 from cart_service.main import router as cart_router
 from database import apply_shop_sales, connect, initialize_schema
@@ -26,6 +26,8 @@ backend_dir = Path(__file__).resolve().parent
 data_dir = Path(os.getenv("STORE_DATA_DIR", str(backend_dir / "data" / "source")))
 catalog_dir = Path(os.getenv("CATALOG_DIR", str(data_dir / "output")))
 Customer = Annotated[dict, Depends(session)]
+# Checkout works without an account: None for a guest (orders are then tied to the phone number)
+OptionalCustomer = Annotated[dict | None, Depends(optional_session)]
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -57,15 +59,31 @@ class Item(BaseModel):
     quantity: int = Field(ge=1, le=20)
 
 
+PHONE_PATTERN = r"^\+?[0-9]{9,15}$"
+# Guests (no account) can order without signing in, and every order holds stock until delivery: a small cap per
+# order keeps one anonymous client from emptying the catalogue. Signed-in customers keep the 20-per-variant limit.
+GUEST_MAX_PER_VARIANT = 3
+GUEST_MAX_PER_ORDER = 10
+
+
 class Quote(BaseModel):
     items: list[Item] = Field(min_length=1, max_length=50)
     promo_code: str | None = Field(default=None, max_length=40)
+    # Optional on a quote, required on an order: per-customer promotion limits count by phone, so the checkout
+    # quote must see the same phone as the order or the two price differently (409 price_changed every time)
+    phone: str | None = Field(default=None, pattern=PHONE_PATTERN)
+
+    @field_validator("phone")
+    @classmethod
+    def local_phone(cls, v: str | None) -> str | None:
+        # "+84912345678" and "0912345678" are one customer
+        return "0" + v[3:] if v and v.startswith("+84") else v
 
 
 class Checkout(Quote):
     order_id: UUID
     recipient: NonBlank = Field(max_length=100)
-    phone: str = Field(pattern=r"^\+?[0-9]{9,15}$")
+    phone: str = Field(pattern=PHONE_PATTERN)
     email: str | None = Field(default=None, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     address: NonBlank = Field(min_length=5, max_length=250)
     expected_total: int | None = Field(default=None, ge=0)
@@ -125,10 +143,13 @@ def promotions(request: Request, response: Response):
     return [{**promo, "status": promotion_status(promo, now)} for promo in request.app.state.promotions]
 
 
-def prepare_order(db, promotions, items, account_id, code):
+def prepare_order(db, promotions, items, account_id, code, phone=None):
     quantities = Counter()
     for item in items:
         quantities[item.variant_id] += item.quantity
+    if account_id is None and (max(quantities.values()) > GUEST_MAX_PER_VARIANT
+                               or sum(quantities.values()) > GUEST_MAX_PER_ORDER):
+        raise HTTPException(422, "guest_quantity_limit")
     catalog, variants = read_catalog(db, list(quantities))
     skus = {variant["variant_id"]: variant for group in variants.values() for variant in group}
     for sku, quantity in quantities.items():
@@ -137,24 +158,28 @@ def prepare_order(db, promotions, items, account_id, code):
             raise HTTPException(422, "Unknown variant")
         if quantity > 20 or quantity > variant["stock"]:
             raise HTTPException(409, "Insufficient stock")
-    price = price_order(db, promotions, skus, catalog, quantities, account_id, code)
+    price = price_order(db, promotions, skus, catalog, quantities, account_id, code, phone)
     return quantities, skus, price, catalog
 
 
 @app.post("/api/orders/quote", tags=["Orders"])
-def quote(body: Quote, customer: Customer, request: Request):
+def quote(body: Quote, customer: OptionalCustomer, request: Request):
+    # Without a phone (checking a code before the form is filled in) per-customer limits only see the account;
+    # the storefront re-quotes with the phone when the order is submitted, so it matches the order's price
     with connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         _, _, price, _ = prepare_order(
-            db, request.app.state.promotions, body.items, customer["id"], (body.promo_code or "").strip().upper()
+            db, request.app.state.promotions, body.items, customer and customer["id"],
+            (body.promo_code or "").strip().upper(), body.phone,
         )
         return price
 
 
 @app.post("/api/orders", status_code=201, tags=["Orders"])
-def order(body: Checkout, customer: Customer, request: Request, background: BackgroundTasks):
+def order(body: Checkout, customer: OptionalCustomer, request: Request, background: BackgroundTasks):
     order_id = str(body.order_id)
     code = (body.promo_code or "").strip().upper()
+    account_id = customer and customer["id"]  # None for a guest
 
     with connect() as db:
         # Serialize checkouts so stock and promotion budgets cannot be overspent.
@@ -175,13 +200,14 @@ def order(body: Checkout, customer: Customer, request: Request, background: Back
                    FROM shop_order_promotions WHERE order_id = %s""",
                 (order_id,),
             ).fetchone() or (0, None, None, None)
-            if (existing[:5] != (customer["id"], body.recipient, body.phone, body.address, body.email)
+            if (existing[:5] != (account_id, body.recipient, body.phone, body.address, body.email)
                 or existing_items != quantities or (saved_code or "") != code):
                 raise HTTPException(409, "Order ID already used")
             return {"order_id": order_id, "total": existing[5], "subtotal": existing[5] + discount,
                     "discount": discount, "promo_id": promo_id, "promotion": description}
 
-        quantities, skus, price, catalog = prepare_order(db, request.app.state.promotions, body.items, customer["id"], code)
+        quantities, skus, price, catalog = prepare_order(
+            db, request.app.state.promotions, body.items, account_id, code, body.phone)
         if body.expected_total is not None and body.expected_total != price["total"]:
             raise HTTPException(409, "price_changed")
         lines = [
@@ -191,7 +217,7 @@ def order(body: Checkout, customer: Customer, request: Request, background: Back
         db.execute(
             """INSERT INTO shop_orders (id, account_id, recipient, phone, address, email, total)
                VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-            (order_id, customer["id"], body.recipient, body.phone, body.address, body.email, price["total"]),
+            (order_id, account_id, body.recipient, body.phone, body.address, body.email, price["total"]),
         )
         with db.cursor() as cursor:
             cursor.executemany(
@@ -212,7 +238,7 @@ def order(body: Checkout, customer: Customer, request: Request, background: Back
                 """INSERT INTO shop_order_promotions
                    (order_id, account_id, promo_id, requested_code, description, discount)
                    VALUES (%s, %s, %s, %s, %s, %s)""",
-                (order_id, customer["id"], price["promo_id"], code, price["promotion"], price["discount"]),
+                (order_id, account_id, price["promo_id"], code, price["promotion"], price["discount"]),
             )
     if body.email:  # queued after the commit above; runs once the response is sent
         background.add_task(send_confirmation, body.email, {

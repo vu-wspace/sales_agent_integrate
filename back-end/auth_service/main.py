@@ -79,6 +79,12 @@ def logout(token: SessionToken):
             db.execute("DELETE FROM sessions WHERE token_hash = %s", (token_digest(token.credentials),))
 
 
+def optional_session(token: SessionToken):
+    """The signed-in account, or None for a guest. A token that is sent but invalid or expired is still a 401,
+    so the browser drops its stale session instead of silently ordering as a guest."""
+    return session(token) if token else None
+
+
 def session(token: SessionToken):
     if token:
         with connect() as db:
