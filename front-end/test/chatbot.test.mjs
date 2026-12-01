@@ -259,13 +259,21 @@ async function stream(...chunks) {
   return { result: result && JSON.parse(JSON.stringify(result)), bubble, threadId: p.run("chatThreadId") };
 }
 
-test("events split across chunks are joined; reset drops the lead-in; done wins", async () => {
+test("an event split across chunks is joined, and the done event is the result", async () => {
   const done = event({ type: "done", answer: "Giá 24.999.000đ", order_form: false });
   const { result, threadId } = await stream(
     event({ type: "start", thread_id: "t1" }), event({ type: "token", text: "Để em xem" }), event({ type: "reset" }),
     event({ type: "token", text: "Giá " }), done.slice(0, 15), done.slice(15));
   assert.equal(threadId, "t1");
   assert.deepEqual(result, { type: "done", answer: "Giá 24.999.000đ", order_form: false });
+});
+
+test("reset drops the lead-in written before a tool call", async () => {
+  // No done event, so the result is the text kept after the reset
+  const { result, bubble } = await stream(event({ type: "token", text: "Để em xem " }), event({ type: "reset" }),
+    event({ type: "status", text: "Đang tìm sản phẩm phù hợp…" }), event({ type: "token", text: "Có 3 máy" }));
+  assert.deepEqual(result, { answer: "Có 3 máy" });
+  assert.equal(bubble.textContent, "Có 3 máy");
 });
 
 test("overload error shows the agent's message; other errors fall back to keyword replies", async () => {

@@ -13,7 +13,7 @@ Back-end ─► Agent: RabbitMQ (exchange fanout "policies") khi một chính s�
 | Service | Vai trò |
 | --- | --- |
 | `front-end` | HTML, CSS và JavaScript thuần. Nginx phục vụ website, chuyển mọi yêu cầu API tới gateway và giới hạn chat 10 tin/phút mỗi IP. |
-| `gateway` | FastAPI :8000, cổng duy nhất front-end gọi: `/api/*` và `/docs` tới back-end, `POST /chat/stream` tới agent và stream SSE về. Không chuyển tiếp `/internal/*`. |
+| `gateway` | FastAPI :8000, cổng duy nhất front-end gọi: `/api/*` và `/docs` tới back-end, `POST /chat/stream` tới agent và stream SSE về, `POST /chat/session` tới `/session` của agent (luôn gửi body rỗng). Không chuyển tiếp `/internal/*`, `/order` hay `/session`. |
 | `back-end` | FastAPI :8001 xử lý tài khoản, danh mục, chính sách, giỏ hàng, đơn hàng, và API nội bộ cho agent. Service duy nhất kết nối PostgreSQL. |
 | `agent` | Trợ lý bán hàng LangGraph :8002. Không có quyền vào database: mọi dữ liệu lấy qua API nội bộ của back-end. Chính sách được tìm trong Qdrant. |
 | `postgres` | PostgreSQL trong volume `postgres_data`, chỉ nằm ở mạng `data` cùng back-end. |
@@ -77,6 +77,8 @@ Nếu có file giỏ hàng, thêm `--cart data/cart.sqlite3`. Script đọc SQLi
 - Người mua có thể tìm theo tên, lọc theo hãng, chọn phiên bản và chỉnh số lượng trong giỏ.
 - Sau khi đăng nhập thành công, website đưa người mua về trang chủ `/` và giữ giỏ hàng trong tab hiện tại. Trình duyệt lưu mã truy cập giỏ trong `sessionStorage`, còn backend lưu sản phẩm và số lượng trong PostgreSQL. Giỏ được làm trống sau khi đặt hàng thành công. Phiên đăng nhập có hạn một giờ.
 - Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot gửi tin nhắn tới agent và hiện câu trả lời dần theo stream SSE. Khi agent chưa sẵn sàng hoặc lỗi, chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng. Khi agent mời đặt hàng, nút "Mở giỏ hàng để đặt" chép giỏ của agent sang giỏ của website để thanh toán.
+- Lần đầu mở khung chat, chatbot gọi `POST /chat/session` để lấy lời chào của agent và mở cuộc hội thoại; lỗi thì giữ lời chào sẵn có và thử lại ở lần mở sau. Gateway không chuyển `customer_token`, nên chưa có lời chào khách quen theo tên. Phía trên ô nhập là các gợi ý nhỏ, mỗi chính sách trong `/api/policies` một nút (nhãn gọn như "Bảo hành Apple", bấm thì gửi câu hỏi đầy đủ), cùng nút "Khuyến mãi".
+- Nginx gửi `Cache-Control: no-cache` cho file tĩnh, nên trình duyệt luôn kiểm tra lại và nhận bản mới sau mỗi lần sửa front-end. Chat (`/chat/stream`, `/chat/session`) giới hạn 10 yêu cầu/phút mỗi IP.
 - Backend kiểm tra tồn kho và tính tổng theo giá trong dữ liệu nguồn. Đơn COD và lượt dùng ưu đãi được lưu vào PostgreSQL. Ngày hiệu lực của ưu đãi được giữ theo dữ liệu mẫu.
 - Website và agent dùng chung một số tồn kho (`variants.stock`): đặt hàng ở đâu cũng trừ có điều kiện trong cùng transaction, thiếu hàng thì trả 409 và không ghi gì. Mỗi phiên bản đặt tối đa 20 chiếc mỗi đơn ở cả hai nơi.
 
@@ -94,6 +96,12 @@ $env:TEST_DATABASE_URL = 'postgresql://postgres:test@127.0.0.1:55432/postgres'
 ```
 
 Dùng `127.0.0.1`, không dùng `localhost` (trên Windows `localhost` thử IPv6 trước và bị treo). Không đặt `TEST_DATABASE_URL` thì các test cần database được bỏ qua. Test gateway chạy trong `gateway/` bằng `python -m unittest -v` (cần `fastapi`, `httpx`); test tool của agent chạy trong image agent, lệnh ở đầu file `agent/test_tools.py`.
+
+Test chatbot (`front-end/test/`) chỉ cần Node, không cài gói nào: `chatbot.js` chạy trong `node:vm` với DOM giả và `fetch` giả. Từ thư mục gốc:
+
+```powershell
+node --test front-end/test/
+```
 
 | Phương thức | Đường dẫn |
 | --- | --- |
