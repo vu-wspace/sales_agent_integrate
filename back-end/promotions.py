@@ -23,7 +23,10 @@ def promotion_status(promo, now):
     return "active"
 
 
-def price_order(db, promotions, skus, products, quantities, account_id, code):
+def price_order(db, promotions, skus, products, quantities, account_id, code, phone=None):
+    """account_id is None for a guest. Per-customer limits count earlier orders of the same account or the same
+    phone number, so guests cannot reuse a once-per-customer code by not signing in. Without either (a guest's
+    quote, before the phone is known) only the overall usage limit applies."""
     subtotal = sum(skus[sku]["price"] * quantity for sku, quantity in quantities.items())
     now = datetime.now(timezone.utc)
     best_discount = 0
@@ -54,9 +57,11 @@ def price_order(db, promotions, skus, products, quantities, account_id, code):
                 raise HTTPException(422, "promo_ineligible")
             continue
         used, used_by_customer = db.execute(
-            """SELECT COUNT(*), COUNT(*) FILTER (WHERE account_id = %s)
-               FROM shop_order_promotions WHERE promo_id = %s""",
-            (account_id, promo["promo_id"]),
+            """SELECT COUNT(*),
+                      COUNT(*) FILTER (WHERE p.account_id = %(account)s OR o.phone = %(phone)s)
+               FROM shop_order_promotions p JOIN shop_orders o ON o.id = p.order_id
+               WHERE p.promo_id = %(promo)s""",
+            {"account": account_id, "phone": phone, "promo": promo["promo_id"]},
         ).fetchone()
         if ((promo["usage_limit"] is not None and used >= promo["usage_limit"])
             or (promo["per_customer_limit"] is not None and used_by_customer >= promo["per_customer_limit"])):

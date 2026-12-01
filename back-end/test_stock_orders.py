@@ -244,6 +244,60 @@ class StockAndOrderTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT used_count FROM promotions WHERE promo_id = 'DEMO-GIAM500K'")
                              .fetchone()[0], used + 1)
 
+    # ---------------------------------------------------------------- guest checkout
+
+    def guest_order(self, items, phone="0933333333", promo_code=None, headers=None):
+        return self.client.post("/api/orders", headers=headers or {}, json={
+            "order_id": str(uuid.uuid4()), "items": [{"variant_id": v, "quantity": q} for v, q in items],
+            "recipient": "Guest Tester", "phone": phone, "address": "3 Test Street, Q1", "promo_code": promo_code})
+
+    def test_guest_can_quote_and_order_without_signing_in(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 10)
+        quote = self.client.post("/api/orders/quote", json={"items": [{"variant_id": vid, "quantity": 1}]})
+        self.assertEqual(quote.status_code, 200, quote.text)
+        response = self.guest_order([(vid, 1)], phone="+84944444444")
+        self.assertEqual(response.status_code, 201, response.text)
+        with self.db() as db:
+            account, phone = db.execute("SELECT account_id, phone FROM shop_orders WHERE id = %s",
+                                        (response.json()["order_id"],)).fetchone()
+        self.assertEqual((account, phone), (None, "0944444444"))  # no account; phone stored in local form
+        self.assertEqual(self.stock(vid), 9)
+
+    def test_signed_in_orders_still_belong_to_the_account(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 10)
+        response = self.website_order([(vid, 1)])
+        self.assertEqual(response.status_code, 201)
+        with self.db() as db:
+            account = db.execute("SELECT account_id FROM shop_orders WHERE id = %s",
+                                 (response.json()["order_id"],)).fetchone()[0]
+        self.assertIsNotNone(account)
+
+    def test_an_invalid_session_is_rejected_not_treated_as_guest(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 10)
+        response = self.guest_order([(vid, 1)], headers={"Authorization": "Bearer not-a-session"})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.stock(vid), 10)
+
+    def test_guests_per_customer_promotion_limit_counts_by_phone(self):
+        import main
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 20)
+        now = datetime.now(timezone.utc)
+        once = {"promo_id": f"TEST-{uuid.uuid4().hex[:6]}", "code": "MOTLAN", "description": "Thử 1 lượt/khách",
+                "discount_type": "fixed", "value": 1000, "max_discount": None, "min_order": 0, "scope": "all",
+                "scope_value": None, "usage_limit": None, "per_customer_limit": 1,
+                "starts_at": (now - timedelta(days=1)).isoformat(), "ends_at": (now + timedelta(days=1)).isoformat()}
+        with mock.patch.object(main.app.state, "promotions", [once]):
+            first = self.guest_order([(vid, 1)], phone="0955555555", promo_code="MOTLAN")
+            again = self.guest_order([(vid, 1)], phone="+84955555555", promo_code="MOTLAN")  # same phone, other form
+            other = self.guest_order([(vid, 1)], phone="0966666666", promo_code="MOTLAN")
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual((again.status_code, again.json()["detail"]), (422, "promo_limit"))
+        self.assertEqual(other.status_code, 201, other.text)
+
     # ---------------------------------------------------------------- internal API
 
     def test_internal_api_requires_the_token(self):
