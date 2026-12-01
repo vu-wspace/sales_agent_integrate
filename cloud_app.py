@@ -32,7 +32,8 @@ if AGENT_URL:
             response = await _client.send(upstream, stream=True)
         except httpx.HTTPError as e:
             return JSONResponse({"detail": f"Agent unavailable ({type(e).__name__})"}, status_code=502)
-        return StreamingResponse(response.aiter_raw(), status_code=response.status_code,
+        # aiter_bytes, not aiter_raw: the platform compresses the agent's JSON, and only content-type is passed on
+        return StreamingResponse(response.aiter_bytes(), status_code=response.status_code,
                                  media_type=response.headers.get("content-type"),
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
                                  background=BackgroundTask(response.aclose))

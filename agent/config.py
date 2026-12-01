@@ -1,8 +1,5 @@
 import os
-from pathlib import Path
 
-# Đường dẫn dữ liệu (dự án cài dạng editable nên tính từ vị trí file này: src/phone_sales/config.py)
-ROOT = Path(__file__).resolve().parents[2]
 # Chính sách (đổi trả, giao hàng, trả góp, bảo hành) lấy từ back-end, nạp vào Qdrant; back-end báo chính sách đổi
 # qua RabbitMQ (exchange fanout 'policies', xem policy_events.py)
 RABBITMQ_URL = os.getenv('RABBITMQ_URL', 'amqp://guest:guest@localhost:5672/')
