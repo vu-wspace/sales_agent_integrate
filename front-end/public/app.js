@@ -583,6 +583,7 @@ const promoErrors = {
   promo_ineligible: "Giỏ hàng chưa đáp ứng điều kiện áp dụng mã.",
   promo_limit: "Mã khuyến mãi đã hết lượt sử dụng.",
   price_changed: "Tổng tiền đã thay đổi. Hãy tính lại ưu đãi trước khi đặt.",
+  guest_quantity_limit: "Đặt không cần đăng nhập: tối đa 3 máy mỗi phiên bản và 10 sản phẩm mỗi đơn. Đăng nhập để đặt nhiều hơn.",
 };
 
 function orderItems() {
@@ -646,7 +647,9 @@ checkout.addEventListener("submit", async (event) => {
   const items = orderItems();
   const signature = JSON.stringify([customer?.id ?? null, details, items]);
   if (pendingOrder?.signature !== signature) {
-    pendingOrder = { signature, id: crypto.randomUUID(), total: cartQuote?.total };
+    // The total is quoted again below with the phone: per-customer promotion limits count by phone, so a quote
+    // without it (the "Tính ưu đãi" button) can price differently from the order
+    pendingOrder = { signature, id: crypto.randomUUID(), total: undefined };
   }
   ordering = true;
   checkout.elements.promo_code.readOnly = true;
@@ -657,7 +660,16 @@ checkout.addEventListener("submit", async (event) => {
   let confirmed = false;
   try {
     if (pendingOrder.total === undefined) {
-      const quote = await api("/api/orders/quote", "POST", { items, promo_code: details.promo_code });
+      const quote = await api("/api/orders/quote", "POST", {
+        items, promo_code: details.promo_code, phone: details.phone,
+      });
+      if (cartQuote && quote.total !== cartQuote.total) {
+        // Never order at a price the customer has not seen: show the new total and let them submit again
+        cartQuote = quote;
+        $("#quote").textContent = quote.discount ? "Đã áp dụng ưu đãi." : "Giỏ hàng chưa có ưu đãi.";
+        status.textContent = "Ưu đãi đã được tính lại theo số điện thoại. Kiểm tra tổng tiền rồi bấm Đặt hàng.";
+        return;
+      }
       pendingOrder.total = quote.total;
     }
     const order = await api("/api/orders", "POST", {

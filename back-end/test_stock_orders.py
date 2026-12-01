@@ -298,6 +298,62 @@ class StockAndOrderTests(unittest.TestCase):
         self.assertEqual((again.status_code, again.json()["detail"]), (422, "promo_limit"))
         self.assertEqual(other.status_code, 201, other.text)
 
+    def test_quote_with_the_phone_prices_like_the_order_under_a_per_customer_auto_promotion(self):
+        # An automatic promotion (no code) limited to once per customer: a returning guest's quote without the
+        # phone still shows the discount, the order (which knows the phone) does not. The checkout quote must send
+        # the phone so its total is the one the order accepts; otherwise every attempt ends in 409 price_changed.
+        import main
+        (vid, price), = self.variants(1)
+        self.set_stock(vid, 20)
+        now = datetime.now(timezone.utc)
+        auto = {"promo_id": f"AUTO-{uuid.uuid4().hex[:6]}", "code": None, "description": "Tự động 1 lượt/khách",
+                "discount_type": "fixed", "value": 1000, "max_discount": None, "min_order": 0, "scope": "all",
+                "scope_value": None, "usage_limit": None, "per_customer_limit": 1,
+                "starts_at": (now - timedelta(days=1)).isoformat(), "ends_at": (now + timedelta(days=1)).isoformat()}
+        items = [{"variant_id": vid, "quantity": 1}]
+        quote = lambda **extra: self.client.post("/api/orders/quote", json={"items": items, **extra}).json()
+        with mock.patch.object(main.app.state, "promotions", [auto]):
+            first = self.guest_order([(vid, 1)], phone="0988888888")
+            self.assertEqual((first.status_code, first.json()["discount"]), (201, 1000), first.text)
+            without_phone, with_phone = quote(), quote(phone="+84988888888")
+            self.assertEqual(without_phone["discount"], 1000)  # does not know who is ordering
+            self.assertEqual(with_phone["discount"], 0)        # this phone already used it
+            stale = self.client.post("/api/orders", json={
+                "order_id": str(uuid.uuid4()), "items": items, "recipient": "Guest", "phone": "0988888888",
+                "address": "3 Test Street, Q1", "expected_total": without_phone["total"]})
+            self.assertEqual((stale.status_code, stale.json()["detail"]), (409, "price_changed"))
+            ok = self.client.post("/api/orders", json={
+                "order_id": str(uuid.uuid4()), "items": items, "recipient": "Guest", "phone": "0988888888",
+                "address": "3 Test Street, Q1", "expected_total": with_phone["total"]})
+            self.assertEqual(ok.status_code, 201, ok.text)
+            self.assertEqual(ok.json()["total"], price)
+
+    def test_quote_rejects_a_malformed_phone(self):
+        (vid, _), = self.variants(1)
+        response = self.client.post("/api/orders/quote", json={"items": [{"variant_id": vid, "quantity": 1}],
+                                                               "phone": "not-a-phone"})
+        self.assertEqual(response.status_code, 422)
+
+    def test_guest_orders_are_capped_per_variant_and_per_order(self):
+        rows = self.variants(4)
+        for vid, _ in rows:
+            self.set_stock(vid, 50)
+        (a, _), (b, _), (c, _), (d, _) = rows
+        too_many_of_one = self.guest_order([(a, 4)])
+        too_many_in_total = self.guest_order([(a, 3), (b, 3), (c, 3), (d, 2)])
+        self.assertEqual((too_many_of_one.status_code, too_many_of_one.json()["detail"]), (422, "guest_quantity_limit"))
+        self.assertEqual((too_many_in_total.status_code, too_many_in_total.json()["detail"]),
+                         (422, "guest_quantity_limit"))
+        self.assertEqual((self.stock(a), self.stock(b)), (50, 50))  # nothing taken
+        self.assertEqual(self.guest_order([(a, 3), (b, 3), (c, 3), (d, 1)]).status_code, 201)  # exactly at the cap
+        quote = self.client.post("/api/orders/quote", json={"items": [{"variant_id": a, "quantity": 4}]})
+        self.assertEqual((quote.status_code, quote.json()["detail"]), (422, "guest_quantity_limit"))
+
+    def test_signed_in_customers_are_not_held_to_the_guest_cap(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 50)
+        self.assertEqual(self.website_order([(vid, 4)]).status_code, 201)
+
     # ---------------------------------------------------------------- internal API
 
     def test_internal_api_requires_the_token(self):

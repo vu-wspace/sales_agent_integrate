@@ -59,22 +59,32 @@ class Item(BaseModel):
     quantity: int = Field(ge=1, le=20)
 
 
+PHONE_PATTERN = r"^\+?[0-9]{9,15}$"
+# Guests (no account) can order without signing in, and every order holds stock until delivery: a small cap per
+# order keeps one anonymous client from emptying the catalogue. Signed-in customers keep the 20-per-variant limit.
+GUEST_MAX_PER_VARIANT = 3
+GUEST_MAX_PER_ORDER = 10
+
+
 class Quote(BaseModel):
     items: list[Item] = Field(min_length=1, max_length=50)
     promo_code: str | None = Field(default=None, max_length=40)
+    # Optional on a quote, required on an order: per-customer promotion limits count by phone, so the checkout
+    # quote must see the same phone as the order or the two price differently (409 price_changed every time)
+    phone: str | None = Field(default=None, pattern=PHONE_PATTERN)
+
+    @field_validator("phone")
+    @classmethod
+    def local_phone(cls, v: str | None) -> str | None:
+        # "+84912345678" and "0912345678" are one customer
+        return "0" + v[3:] if v and v.startswith("+84") else v
 
 
 class Checkout(Quote):
     order_id: UUID
     recipient: NonBlank = Field(max_length=100)
-    phone: str = Field(pattern=r"^\+?[0-9]{9,15}$")
+    phone: str = Field(pattern=PHONE_PATTERN)
     email: str | None = Field(default=None, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-
-    @field_validator("phone")
-    @classmethod
-    def local_phone(cls, v: str) -> str:
-        # "+84912345678" and "0912345678" are one customer: guests' per-customer promotion limits count by phone
-        return "0" + v[3:] if v.startswith("+84") else v
     address: NonBlank = Field(min_length=5, max_length=250)
     expected_total: int | None = Field(default=None, ge=0)
 
@@ -137,6 +147,9 @@ def prepare_order(db, promotions, items, account_id, code, phone=None):
     quantities = Counter()
     for item in items:
         quantities[item.variant_id] += item.quantity
+    if account_id is None and (max(quantities.values()) > GUEST_MAX_PER_VARIANT
+                               or sum(quantities.values()) > GUEST_MAX_PER_ORDER):
+        raise HTTPException(422, "guest_quantity_limit")
     catalog, variants = read_catalog(db, list(quantities))
     skus = {variant["variant_id"]: variant for group in variants.values() for variant in group}
     for sku, quantity in quantities.items():
@@ -151,12 +164,13 @@ def prepare_order(db, promotions, items, account_id, code, phone=None):
 
 @app.post("/api/orders/quote", tags=["Orders"])
 def quote(body: Quote, customer: OptionalCustomer, request: Request):
-    # A guest's phone is not known yet: per-customer limits are checked again when the order is placed
+    # Without a phone (checking a code before the form is filled in) per-customer limits only see the account;
+    # the storefront re-quotes with the phone when the order is submitted, so it matches the order's price
     with connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         _, _, price, _ = prepare_order(
             db, request.app.state.promotions, body.items, customer and customer["id"],
-            (body.promo_code or "").strip().upper(),
+            (body.promo_code or "").strip().upper(), body.phone,
         )
         return price
 
