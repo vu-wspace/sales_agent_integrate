@@ -9,5 +9,7 @@ __pycache__/
 /compose.override.yaml
 
 .vercel
+# Links this checkout to one FastAPI Cloud app; elsewhere use `fastapi deploy --app-id`
+.fastapicloud/
 .env*
 !.env.example

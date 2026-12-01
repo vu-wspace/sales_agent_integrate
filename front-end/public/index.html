@@ -169,7 +169,7 @@
       <form id="checkout" hidden>
         <div class="checkout-contact">
           <label>Người nhận<input name="recipient" autocomplete="name" maxlength="100" required></label>
-          <label>Số điện thoại<input type="tel" name="phone" autocomplete="tel" pattern="\+?[0-9]{9,15}" required></label>
+          <label>Số điện thoại<input type="tel" name="phone" autocomplete="tel" pattern="(0|\+84)[0-9]{9}" title="Số di động Việt Nam, ví dụ 0912345678" required></label>
         </div>
         <label>Email (không bắt buộc)<input type="email" name="email" autocomplete="email" maxlength="254"></label>
         <label>Địa chỉ giao hàng<input name="address" autocomplete="street-address" minlength="5" maxlength="250" required></label>

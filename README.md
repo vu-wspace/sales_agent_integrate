@@ -55,6 +55,31 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger. Cách này chỉ chạy backend: không có gateway và agent, nên chatbot trả lời theo từ khóa.
 
+### Deploy lên FastAPI Cloud
+
+Deploy một app: backend kèm luôn trang web (backend phục vụ `front-end/public` ở `/`). FastAPI Cloud không có Postgres, nên dùng Postgres bên ngoài, ví dụ Neon. Agent, gateway, RabbitMQ, Qdrant và nginx không đi theo: chatbot trả lời theo từ khóa.
+
+- `pyproject.toml` ở thư mục gốc khai báo Python 3.14, các thư viện (giữ khớp với `back-end/requirements.txt`) và `entrypoint = "cloud_app:app"`. `cloud_app.py` thêm `back-end/` vào `sys.path` rồi nạp `main:app`. `uv.lock` khóa phiên bản thư viện, `.fastapicloudignore` bỏ agent, gateway, test và file Docker khỏi bản upload.
+- Lần đầu, chạy ở **thư mục gốc repo**, không phải `back-end/`. Để trống Root Directory trong dashboard.
+
+```powershell
+pip install "fastapi[standard]"
+fastapi login
+fastapi deploy
+```
+
+- Lần deploy đầu tạo app và thư mục `.fastapicloud/` (đã gitignore). Bản đầu khởi động lỗi vì chưa có database. Đặt biến môi trường rồi deploy lại. Chuỗi Neon dùng bản pooled, có `sslmode=require`:
+
+```powershell
+fastapi cloud env set --secret DATABASE_URL "postgresql://user:password@host/db?sslmode=require"
+fastapi cloud env set --secret PII_KEY "<khóa Fernet, lệnh tạo trong .env.example>"
+fastapi cloud env set RATE_LIMIT 1
+fastapi deploy
+```
+
+- Không cần `INTERNAL_TOKEN` vì không có agent; API nội bộ trả 503. Không có `RABBITMQ_URL` thì sửa chính sách vẫn lưu, chỉ trả `"published": false`. Email xác nhận gửi qua SMTP không mã hóa, không đăng nhập (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`), nên phần lớn nhà cung cấp email thật sẽ không nhận; đơn vẫn được tạo, lỗi chỉ ghi log.
+- **Giới hạn tần suất:** FastAPI Cloud không có nginx, nên `RATE_LIMIT=1` bật cùng giới hạn đó ngay trong backend: đăng nhập và đăng ký 5 yêu cầu/phút, `/api/orders` 10 yêu cầu/phút mỗi IP, cho vượt thêm 5, quá thì trả 429. IP lấy từ mục cuối của `X-Forwarded-For` do proxy của nền tảng thêm vào. Bộ đếm nằm trong RAM của từng replica (gói Hobby tối đa 3), nên hạn mức thực tế có thể gấp tới 3 lần. Docker Compose không đặt biến này vì nginx đã giới hạn. Đừng bật nó ở nơi không có proxy ghi `X-Forwarded-For`: khi đó client tự đặt header để đổi IP.
+
 ### Kết nối Neon trên Vercel
 
 Đặt **Root Directory** của project FastAPI là `back-end`. Kết nối Neon và đặt `DATABASE_URL` trong biến môi trường của project backend. Dùng chuỗi kết nối pooled do Neon cung cấp. Frontend gọi API của backend qua HTTPS. Các file danh mục, chính sách và khuyến mãi nằm trong `back-end/data/source/` để đi cùng mã backend.
@@ -76,11 +101,17 @@ Nếu có file giỏ hàng, thêm `--cart data/cart.sqlite3`. Script đọc SQLi
 - Backend nạp `back-end/data/source/promotions_sample.sql` vào PostgreSQL khi khởi động. Giao diện hiển thị thời gian và điều kiện theo dữ liệu nguồn. Khi đặt hàng, backend xác thực mã, phạm vi, giá trị đơn tối thiểu và số lượt sử dụng. Mỗi đơn áp dụng một ưu đãi. Nếu để trống mã, hệ thống chọn ưu đãi tự động đủ điều kiện có mức giảm cao nhất.
 - Người mua có thể tìm theo tên, lọc theo hãng, chọn phiên bản và chỉnh số lượng trong giỏ.
 - Sau khi đăng nhập thành công, website đưa người mua về trang chủ `/` và giữ giỏ hàng trong tab hiện tại. Trình duyệt lưu mã truy cập giỏ trong `sessionStorage`, còn backend lưu sản phẩm và số lượng trong PostgreSQL. Giỏ được làm trống sau khi đặt hàng thành công. Phiên đăng nhập có hạn một giờ.
-- Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot gửi tin nhắn tới agent và hiện câu trả lời dần theo stream SSE. Khi agent chưa sẵn sàng hoặc lỗi, chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng. Khi agent mời đặt hàng, nút "Mở giỏ hàng để đặt" chép giỏ của agent sang giỏ của website để thanh toán.
+- Thanh menu đầu trang hiển thị các liên kết điều hướng và ghim ở mép trên khi cuộn. Biểu tượng chatbot ở góc dưới bên phải mở hoặc đóng khung hội thoại. Chatbot gửi tin nhắn tới agent và hiện câu trả lời dần theo stream SSE. Khi agent chưa sẵn sàng hoặc lỗi, chatbot trả lời theo từ khóa và gợi ý liên kết trong cửa hàng. Khi khách chốt đơn trong chat, chatbot chép giỏ của agent sang giỏ của website và 3 giây sau tự mở giỏ, kèm bong bóng nhắc điền thông tin nhận hàng (nút "Mở giỏ hàng để đặt" mở ngay).
 - Lần đầu mở khung chat, chatbot gọi `POST /chat/session` để lấy lời chào của agent và mở cuộc hội thoại; lỗi thì giữ lời chào sẵn có và thử lại ở lần mở sau. Gateway không chuyển `customer_token`, nên chưa có lời chào khách quen theo tên. Phía trên ô nhập là các gợi ý nhỏ, mỗi chính sách trong `/api/policies` một nút (nhãn gọn như "Bảo hành Apple", bấm thì gửi câu hỏi đầy đủ), cùng nút "Khuyến mãi".
 - Nginx gửi `Cache-Control: no-cache` cho file tĩnh, nên trình duyệt luôn kiểm tra lại và nhận bản mới sau mỗi lần sửa front-end. Chat (`/chat/stream`, `/chat/session`) giới hạn 10 yêu cầu/phút mỗi IP.
 - Backend kiểm tra tồn kho và tính tổng theo giá trong dữ liệu nguồn. Đơn COD và lượt dùng ưu đãi được lưu vào PostgreSQL. Ngày hiệu lực của ưu đãi được giữ theo dữ liệu mẫu.
 - Website và agent dùng chung một số tồn kho (`variants.stock`): đặt hàng ở đâu cũng trừ có điều kiện trong cùng transaction, thiếu hàng thì trả 409 và không ghi gì. Mỗi phiên bản đặt tối đa 20 chiếc mỗi đơn ở cả hai nơi.
+- Đặt hàng trên website không cần đăng nhập. Đơn của khách vãng lai gắn với số điện thoại (`account_id` rỗng), chỉ nhận số di động Việt Nam (`0…` hoặc `+84…`, lưu dạng `0…`). Giới hạn, hằng số trong `back-end/main.py` (thông báo trong `app.js` lặp lại các con số):
+  - Khách vãng lai: tối đa 3 chiếc mỗi phiên bản và 10 sản phẩm mỗi đơn (`GUEST_MAX_PER_VARIANT`, `GUEST_MAX_PER_ORDER`).
+  - Mọi khách: tối đa 20 sản phẩm trong 24 giờ theo cùng tài khoản hoặc cùng số điện thoại (`DAILY_MAX_UNITS`, lỗi `daily_quantity_limit`). Báo giá chỉ đếm theo tài khoản để không lộ lịch sử mua của một số điện thoại; đơn hàng đếm cả hai.
+  - Ưu đãi giới hạn lượt mỗi khách đếm theo tài khoản hoặc số điện thoại, nên form gửi số điện thoại khi báo giá lại lúc đặt.
+  - Nginx giới hạn mỗi IP: đặt hàng và báo giá (`/api/orders`) 10 yêu cầu/phút, đăng ký và đăng nhập 5 yêu cầu/phút (đăng xuất không giới hạn), vượt thì trả 429. Nginx đếm theo IP kết nối tới nó: đặt sau proxy hoặc CDN thì phải cấu hình `set_real_ip_from` cho proxy đó, nếu không mọi khách dùng chung một hạn mức.
+  - Số điện thoại chưa được xác thực, nên số giả vẫn giữ được hàng (mỗi IP khoảng 100 sản phẩm/phút). Đơn đặt qua chat (`/internal/agent-orders`) chưa áp các giới hạn này; hiện chỉ gọi được từ mạng nội bộ.
 
 ## Kiểm thử
 

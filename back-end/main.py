@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -53,13 +55,55 @@ app.include_router(router)
 app.include_router(cart_router)
 app.include_router(internal_router)
 
+# Per-IP request limits, the same as front-end/nginx.conf, for deployments without nginx (FastAPI Cloud).
+# Off unless RATE_LIMIT=1: under Docker Compose nginx already limits, and only it knows the client's address.
+RATE_LIMITS = {"auth": (5, 5), "orders": (10, 5)}  # zone: (requests per minute, burst), like limit_req ... nodelay
+_buckets: dict[tuple[str, str], tuple[float, float]] = {}  # (zone, ip): (tokens left, last update)
+
+
+def rate_zone(path):
+    if path in ("/api/auth/login", "/api/auth/register"):  # not logout: no scrypt, and a 429 would keep the session
+        return "auth"
+    if path.startswith("/api/orders"):
+        return "orders"
+    return None
+
+
+def client_ip(request):
+    # shortcut: trusts the last X-Forwarded-For hop, the one the platform's proxy appends (a client can only add hops
+    # in front of it); check that the host's proxy does this before setting RATE_LIMIT=1 anywhere else
+    forwarded = request.headers.get("x-forwarded-for")
+    return forwarded.rsplit(",", 1)[-1].strip() if forwarded else (request.client.host if request.client else "")
+
+
+def allow_request(zone, ip, now):
+    per_minute, burst = RATE_LIMITS[zone]
+    if len(_buckets) > 10_000:  # shortcut: forgets every bucket at once; fine for one small shop's traffic
+        _buckets.clear()
+    tokens, last = _buckets.get((zone, ip), (burst + 1, now))
+    tokens = min(burst + 1, tokens + (now - last) * per_minute / 60)
+    allowed = tokens >= 1
+    _buckets[(zone, ip)] = (tokens - 1 if allowed else tokens, now)
+    return allowed
+
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    # In memory, so each replica counts on its own (FastAPI Cloud Hobby runs up to 3)
+    zone = os.getenv("RATE_LIMIT") == "1" and rate_zone(request.url.path)
+    if zone and not allow_request(zone, client_ip(request), time.monotonic()):
+        return JSONResponse({"detail": "Too many requests"}, status_code=429)
+    return await call_next(request)
+
 
 class Item(BaseModel):
     variant_id: NonBlank = Field(max_length=100)
     quantity: int = Field(ge=1, le=20)
 
 
-PHONE_PATTERN = r"^\+?[0-9]{9,15}$"
+# Vietnamese mobile numbers only, as the internal API: each spelling would otherwise be a separate customer for
+# the per-phone limits ("84...", "0084...", zero padding). "+84" is folded into "0" by Quote.local_phone.
+PHONE_PATTERN = r"^(0|\+84)[0-9]{9}$"
 # Guests (no account) can order without signing in, and every order holds stock until delivery: a small cap per
 # order keeps one anonymous client from emptying the catalogue. Signed-in customers keep the 20-per-variant limit.
 GUEST_MAX_PER_VARIANT = 3
@@ -146,7 +190,7 @@ def promotions(request: Request, response: Response):
     return [{**promo, "status": promotion_status(promo, now)} for promo in request.app.state.promotions]
 
 
-def prepare_order(db, promotions, items, account_id, code, phone=None):
+def prepare_order(db, promotions, items, account_id, code, phone=None, daily_by_phone=True):
     quantities = Counter()
     for item in items:
         quantities[item.variant_id] += item.quantity
@@ -159,7 +203,7 @@ def prepare_order(db, promotions, items, account_id, code, phone=None):
            FROM shop_order_items i JOIN shop_orders o ON o.id = i.order_id
            WHERE o.created_at > CURRENT_TIMESTAMP - INTERVAL '24 hours'
              AND (o.account_id = %(account)s OR o.phone = %(phone)s)""",
-        {"account": account_id, "phone": phone},
+        {"account": account_id, "phone": phone if daily_by_phone else None},  # = NULL matches nothing
     ).fetchone()[0]
     if recent + sum(quantities.values()) > DAILY_MAX_UNITS:
         raise HTTPException(422, "daily_quantity_limit")
@@ -184,6 +228,9 @@ def quote(body: Quote, customer: OptionalCustomer, request: Request):
         _, _, price, _ = prepare_order(
             db, request.app.state.promotions, body.items, customer and customer["id"],
             (body.promo_code or "").strip().upper(), body.phone,
+            # Daily limit by account only: with the phone, anyone could read how many units a number bought today.
+            # The order itself still counts the phone.
+            daily_by_phone=False,
         )
         return price
 
