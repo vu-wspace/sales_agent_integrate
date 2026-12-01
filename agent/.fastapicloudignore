@@ -1,0 +1,5 @@
+# Not needed in FastAPI Cloud (.gitignore applies too)
+Dockerfile
+requirements.in
+requirements.txt
+test_*.py

@@ -505,6 +505,8 @@ class StockAndOrderTests(unittest.TestCase):
         self.assertTrue(main.allow_request("auth", "ip", 12.5))
         self.assertFalse(main.allow_request("auth", "ip", 12.5))
         self.assertEqual([main.allow_request("auth", "ip", 600.0) for _ in range(7)], [True] * 6 + [False])  # capped
+        self.assertEqual([main.rate_zone(p) for p in ("/chat/stream", "/chat/session", "/api/auth/logout", "/")],
+                         ["chat", "chat", None, None])
 
     def test_internal_api_requires_the_token(self):
         self.assertEqual(self.client.get("/internal/catalog").status_code, 401)

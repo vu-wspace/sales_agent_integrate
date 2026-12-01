@@ -15,6 +15,7 @@ INTERNAL_TOKEN = os.getenv('INTERNAL_TOKEN', '')
 
 # Vector DB
 QDRANT_URL = os.getenv('QDRANT_URL', 'http://localhost:6333')
+QDRANT_API_KEY = os.getenv('QDRANT_API_KEY') or None   # Qdrant Cloud; Qdrant trong docker-compose không cần
 COLLECTION = 'phone_policies'
 EMBEDDING_MODEL = 'bkai-foundation-models/vietnamese-bi-encoder'
 VECTOR_SIZE = 768
@@ -26,6 +27,17 @@ VECTOR_SIZE = 768
 POLICY_TOP_K = 3
 POLICY_MIN_SCORE = 0.25
 POLICY_SCORE_MARGIN = 0.08
+
+# Embedding: 'bkai' (model chạy trên máy, cần torch, ~1 GB RAM) hoặc 'google' (API Gemini, dùng GOOGLE_API_KEY;
+# cho FastAPI Cloud gói 500 MiB, xem cloud_app.py). Hai model khác không gian vector nên mỗi loại một collection.
+EMBEDDINGS = os.getenv('EMBEDDINGS', 'bkai').lower()
+if EMBEDDINGS == 'google':
+    COLLECTION = 'phone_policies_google'
+    EMBEDDING_MODEL = 'models/gemini-embedding-001'
+    # Điểm cosine của Gemini dồn cao hơn bkai (đo 01/12/2026, 10 câu đúng chủ đề + 5 câu lạc đề trên 66 chunk):
+    # đúng chủ đề top 1 = 0.74-0.79 và đúng file 10/10, lạc đề 0.55-0.62; 3 đoạn đầu cách nhau 0.01-0.07
+    POLICY_MIN_SCORE = 0.68
+    POLICY_SCORE_MARGIN = 0.04
 
 # Web app dùng agent nào: 'graph' (graph.py, có trạng thái hội thoại + giỏ hàng) hoặc 'agent' (agent.py)
 AGENT_IMPL = os.getenv('AGENT_IMPL', 'graph').lower()

@@ -57,4 +57,7 @@ def _consume_forever() -> None:
 
 
 def start() -> None:
+    if not RABBITMQ_URL:  # không có RabbitMQ (FastAPI Cloud): chính sách chỉ được đối chiếu lúc khởi động
+        log.info('Không đặt RABBITMQ_URL: không nghe cập nhật chính sách')
+        return
     threading.Thread(target=_consume_forever, name='policy-events', daemon=True).start()

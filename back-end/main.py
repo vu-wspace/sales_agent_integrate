@@ -57,7 +57,7 @@ app.include_router(internal_router)
 
 # Per-IP request limits, the same as front-end/nginx.conf, for deployments without nginx (FastAPI Cloud).
 # Off unless RATE_LIMIT=1: under Docker Compose nginx already limits, and only it knows the client's address.
-RATE_LIMITS = {"auth": (5, 5), "orders": (10, 5)}  # zone: (requests per minute, burst), like limit_req ... nodelay
+RATE_LIMITS = {"auth": (5, 5), "orders": (10, 5), "chat": (10, 5)}  # zone: (requests per minute, burst), like limit_req ... nodelay
 _buckets: dict[tuple[str, str], tuple[float, float]] = {}  # (zone, ip): (tokens left, last update)
 
 
@@ -66,6 +66,8 @@ def rate_zone(path):
         return "auth"
     if path.startswith("/api/orders"):
         return "orders"
+    if path in ("/chat/stream", "/chat/session"):  # each message is a paid LLM call (cloud_app.py forwards them)
+        return "chat"
     return None
 
 

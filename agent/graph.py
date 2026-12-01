@@ -5,6 +5,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import Checkpointer
 from phone_sales import llm, pii
+from phone_sales.config import ROUTER9_API_KEY
 from phone_sales.conversation import (AgentState, announces_handoff, append_unique, cross_sell_step, decide_stage,
                                     describe, needs_handoff, products_mentioned, track_tool_results, track_user_message)
 from phone_sales.fallback import FallbackMiddleware
@@ -76,8 +77,9 @@ def track_reply(state: AgentState) -> dict:
 def build_graph(fallback: bool = True, checkpointer: Checkpointer = None):
     # checkpointer (vd InMemorySaver) lưu cả trạng thái hội thoại theo thread_id - api.py dùng cách này.
     # Không truyền khi chạy qua `langgraph dev` vì server tự quản lý bộ nhớ.
-    primary = llm.openai_llm
-    models = [primary, *llm.FALLBACK_LLMS] if fallback else [primary]
+    # 9Router chỉ chạy trên máy: không có key (vd trên FastAPI Cloud) thì model dự phòng đầu tiên làm model chính
+    primary = llm.openai_llm if ROUTER9_API_KEY else llm.FALLBACK_LLMS[0]
+    models = [primary, *(m for m in llm.FALLBACK_LLMS if m is not primary)] if fallback else [primary]
     # 9Router và OpenRouter được gọi nhiều tool song song trong 1 bước (vd thêm máy và củ sạc cùng lúc, tra giá 2 máy
     # khi so sánh): state chịu được nhiều cập nhật cùng bước (cart_update, last, append_unique trong conversation.py).
     # parallel_tool_calls chỉ truyền cho 2 model API kiểu OpenAI này; model khác dùng mặc định của hãng (cũng song song)

@@ -57,7 +57,7 @@ Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Sw
 
 ### Deploy lên FastAPI Cloud
 
-Deploy một app: backend kèm luôn trang web (backend phục vụ `front-end/public` ở `/`). FastAPI Cloud không có Postgres, nên dùng Postgres bên ngoài, ví dụ Neon. Agent, gateway, RabbitMQ, Qdrant và nginx không đi theo: chatbot trả lời theo từ khóa.
+Deploy một app: backend kèm luôn trang web (backend phục vụ `front-end/public` ở `/`). FastAPI Cloud không có Postgres, nên dùng Postgres bên ngoài, ví dụ Neon. Gateway, RabbitMQ và nginx không đi theo. Agent là app thứ hai (xem mục Agent bên dưới); chưa deploy agent thì chatbot trả lời theo từ khóa.
 
 - `pyproject.toml` ở thư mục gốc khai báo Python 3.14, các thư viện (giữ khớp với `back-end/requirements.txt`) và `entrypoint = "cloud_app:app"`. `cloud_app.py` thêm `back-end/` vào `sys.path` rồi nạp `main:app`. `uv.lock` khóa phiên bản thư viện, `.fastapicloudignore` bỏ agent, gateway, test và file Docker khỏi bản upload.
 - Lần đầu, chạy ở **thư mục gốc repo**, không phải `back-end/`. Để trống Root Directory trong dashboard.
@@ -77,8 +77,46 @@ fastapi cloud env set RATE_LIMIT 1
 fastapi deploy
 ```
 
-- Không cần `INTERNAL_TOKEN` vì không có agent; API nội bộ trả 503. Không có `RABBITMQ_URL` thì sửa chính sách vẫn lưu, chỉ trả `"published": false`. Email xác nhận gửi qua SMTP không mã hóa, không đăng nhập (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`), nên phần lớn nhà cung cấp email thật sẽ không nhận; đơn vẫn được tạo, lỗi chỉ ghi log.
+- Chưa có agent thì không cần `INTERNAL_TOKEN`; API nội bộ trả 503. Không có `RABBITMQ_URL` thì sửa chính sách vẫn lưu, chỉ trả `"published": false`. Email xác nhận gửi qua SMTP không mã hóa, không đăng nhập (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`), nên phần lớn nhà cung cấp email thật sẽ không nhận; đơn vẫn được tạo, lỗi chỉ ghi log.
 - **Giới hạn tần suất:** FastAPI Cloud không có nginx, nên `RATE_LIMIT=1` bật cùng giới hạn đó ngay trong backend: đăng nhập và đăng ký 5 yêu cầu/phút, `/api/orders` 10 yêu cầu/phút mỗi IP, cho vượt thêm 5, quá thì trả 429. IP lấy từ mục cuối của `X-Forwarded-For` do proxy của nền tảng thêm vào. Bộ đếm nằm trong RAM của từng replica (gói Hobby tối đa 3), nên hạn mức thực tế có thể gấp tới 3 lần. Docker Compose không đặt biến này vì nginx đã giới hạn. Đừng bật nó ở nơi không có proxy ghi `X-Forwarded-For`: khi đó client tự đặt header để đổi IP.
+
+#### Agent (app thứ hai)
+
+Agent deploy thành một app riêng từ thư mục `agent/`. Back-end chuyển `/chat/stream` và `/chat/session` sang agent (`cloud_app.py` ở gốc repo, giống gateway khi chạy Docker Compose) và giới hạn 10 tin/phút mỗi IP khi `RATE_LIMIT=1`.
+
+- `agent/cloud_app.py` mặc định `EMBEDDINGS=google`: embedding bằng API Gemini (`gemini-embedding-001`, 768 chiều) thay cho model bkai chạy trên máy, nên `agent/pyproject.toml` không cài torch, sentence-transformers, pyvi. Agent dùng khoảng 230 MB RAM, vừa gói Hobby. Chính sách nằm trong collection riêng `phone_policies_google`, ngưỡng lọc `search_policy` đo lại cho Gemini (`agent/config.py`). Docker Compose vẫn dùng bkai.
+- Agent chỉ nhận request có `X-Internal-Token` đúng (trừ `/health`), tức chỉ từ back-end: gọi thẳng URL của agent trả 403.
+- Không có RabbitMQ: agent đối chiếu chính sách với back-end mỗi lần khởi động. Sửa chính sách thì agent nhận khi khởi động lại.
+- Không có 9Router (`ROUTER9_API_KEY` để trống): model chính là model dự phòng đầu tiên trong `agent/llm.py` (OpenRouter), rồi NVIDIA, Gemini, Groq. Đặt key của các hãng muốn dùng.
+
+Cần thêm Qdrant bên ngoài, ví dụ cluster miễn phí của Qdrant Cloud (lấy URL và API key). Chạy trong `agent/`:
+
+```powershell
+cd agent
+fastapi deploy
+fastapi cloud env set --secret INTERNAL_TOKEN "<cùng giá trị với back-end>"
+fastapi cloud env set BACKEND_URL "https://<app back-end>.fastapicloud.dev"
+fastapi cloud env set QDRANT_URL "https://<cluster>.cloud.qdrant.io:6333"
+fastapi cloud env set --secret QDRANT_API_KEY "<key Qdrant>"
+fastapi cloud env set --secret GOOGLE_API_KEY "<key Gemini>"
+fastapi cloud env set --secret OPENROUTER_API_KEY "<key>"
+fastapi cloud env set --secret PII_KEY "<khóa Fernet>"
+fastapi deploy
+```
+
+`NVIDIA_API_KEY`, `GROQ_API_KEY`, `TAVILY_API_KEY` đặt tương tự nếu có. Sau đó ở **thư mục gốc repo** (app back-end), đặt địa chỉ agent và cùng `INTERNAL_TOKEN` (back-end cũng dùng nó để mở API nội bộ cho agent), rồi deploy lại:
+
+```powershell
+cd ..
+fastapi cloud env set AGENT_URL "https://<app agent>.fastapicloud.dev"
+fastapi cloud env set --secret INTERNAL_TOKEN "<cùng giá trị>"
+fastapi deploy
+```
+
+Giới hạn:
+- Lịch sử hội thoại nằm trong RAM của agent: app ngủ khi không có khách (scale-to-zero) hoặc chạy nhiều replica thì khách có thể mất ngữ cảnh giữa chừng. Lần mở chat đầu sau khi app ngủ chậm vài giây.
+- API nội bộ `/internal/*` của back-end giờ nằm trên Internet (chỉ có `INTERNAL_TOKEN` bảo vệ): dùng token dài, ngẫu nhiên.
+- Đơn đặt trong chat vẫn đi qua giỏ hàng của website nên chịu các giới hạn đặt hàng ở trên.
 
 ### Kết nối Neon trên Vercel
 

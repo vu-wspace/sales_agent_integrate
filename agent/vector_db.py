@@ -4,19 +4,21 @@ from functools import lru_cache
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
-from pyvi import ViTokenizer
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointIdsList, VectorParams
-from sentence_transformers import SentenceTransformer
-from phone_sales.config import COLLECTION, EMBEDDING_MODEL, QDRANT_URL, VECTOR_SIZE
+from phone_sales.config import COLLECTION, EMBEDDING_MODEL, EMBEDDINGS, QDRANT_API_KEY, QDRANT_URL, VECTOR_SIZE
 from phone_sales.data_prep import load_policy_chunks
 
 class BkaiEmbeddings(Embeddings):
     def __init__(self, model_name: str = EMBEDDING_MODEL):
+        # Import ở đây: bản deploy dùng EMBEDDINGS=google không cài torch, sentence-transformers, pyvi
+        from pyvi import ViTokenizer
+        from sentence_transformers import SentenceTransformer
+        self.tokenize = ViTokenizer.tokenize
         self.model = SentenceTransformer(model_name)
 
     def _enc(self, texts):
-        texts = [ViTokenizer.tokenize(t) for t in texts]
+        texts = [self.tokenize(t) for t in texts]
         return self.model.encode(texts, normalize_embeddings=True).tolist()
 
     def embed_documents(self, texts):
@@ -26,7 +28,10 @@ class BkaiEmbeddings(Embeddings):
         return self._enc([text])[0]
 
 @lru_cache
-def get_embeddings() -> BkaiEmbeddings:
+def get_embeddings() -> Embeddings:
+    if EMBEDDINGS == 'google':
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+        return GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL, output_dimensionality=VECTOR_SIZE)
     # Model ~540MB: chỉ nạp 1 lần dù có nhiều vector store
     return BkaiEmbeddings()
 
@@ -34,7 +39,7 @@ def get_embeddings() -> BkaiEmbeddings:
 def get_client() -> QdrantClient:
     # Dùng chung 1 client: tạo mới mỗi lần (vd mỗi lần healthcheck gọi /health) sẽ tích tụ kết nối không đóng.
     # Tạo client không kết nối ngay, nên Qdrant khởi động lại thì client vẫn dùng được.
-    return QdrantClient(url=QDRANT_URL)
+    return QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY)
 
 def get_vector_store() -> QdrantVectorStore:
     client = get_client()
