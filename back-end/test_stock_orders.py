@@ -37,7 +37,25 @@ class StockAndOrderTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.client.__exit__(None, None, None)
 
+    def setUp(self):
+        # The 24-hour unit limit would count every test's orders (shared account and phones within one run);
+        # the tests of that limit set it back with their own patch
+        import main
+        patcher = mock.patch.object(main, "DAILY_MAX_UNITS", 10**6)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     # ---------------------------------------------------------------- helpers
+
+    def new_account(self):
+        username, password = f"fresh_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+        self.client.post("/api/auth/register", json={"username": username, "password": password, "display_name": "F"})
+        token = self.client.post("/api/auth/login", json={"username": username, "password": password}).json()
+        return {"Authorization": f"Bearer {token['access_token']}"}
+
+    @staticmethod
+    def new_phone():
+        return "09" + str(uuid.uuid4().int)[:8]
 
     def db(self):
         from database import connect
@@ -348,6 +366,61 @@ class StockAndOrderTests(unittest.TestCase):
         self.assertEqual(self.guest_order([(a, 3), (b, 3), (c, 3), (d, 1)]).status_code, 201)  # exactly at the cap
         quote = self.client.post("/api/orders/quote", json={"items": [{"variant_id": a, "quantity": 4}]})
         self.assertEqual((quote.status_code, quote.json()["detail"]), (422, "guest_quantity_limit"))
+
+    # ---------------------------------------------------------------- 24-hour unit limit (everyone)
+
+    def daily_limit(self, units):
+        import main
+        return mock.patch.object(main, "DAILY_MAX_UNITS", units)
+
+    def test_daily_limit_counts_an_accounts_recent_orders(self):
+        # A free account must not get around per-order caps by placing order after order
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 50)
+        auth, phone = self.new_account(), self.new_phone()
+        with self.daily_limit(5):
+            first = self.guest_order([(vid, 3)], phone=phone, headers=auth)
+            over = self.guest_order([(vid, 3)], phone=self.new_phone(), headers=auth)  # other phone, same account
+            exact = self.guest_order([(vid, 2)], phone=self.new_phone(), headers=auth)
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual((over.status_code, over.json()["detail"]), (422, "daily_quantity_limit"))
+        self.assertEqual(exact.status_code, 201, exact.text)  # 3 + 2 = exactly the limit
+        self.assertEqual(self.stock(vid), 45)
+
+    def test_daily_limit_counts_a_phones_orders_across_accounts_and_guests(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 50)
+        phone = self.new_phone()
+        with self.daily_limit(5):
+            signed_in = self.guest_order([(vid, 3)], phone=phone, headers=self.new_account())
+            guest_same_phone = self.guest_order([(vid, 3)], phone="+84" + phone[1:])  # same number, other spelling
+            guest_other_phone = self.guest_order([(vid, 3)], phone=self.new_phone())
+        self.assertEqual(signed_in.status_code, 201, signed_in.text)
+        self.assertEqual((guest_same_phone.status_code, guest_same_phone.json()["detail"]),
+                         (422, "daily_quantity_limit"))
+        self.assertEqual(guest_other_phone.status_code, 201, guest_other_phone.text)
+
+    def test_orders_older_than_24_hours_do_not_count(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 50)
+        phone = self.new_phone()
+        with self.daily_limit(5):
+            first = self.guest_order([(vid, 3)], phone=phone)
+            with self.db() as db:
+                db.execute("UPDATE shop_orders SET created_at = CURRENT_TIMESTAMP - INTERVAL '25 hours' WHERE id = %s",
+                           (first.json()["order_id"],))
+            later = self.guest_order([(vid, 3)], phone=phone)
+        self.assertEqual(later.status_code, 201, later.text)
+
+    def test_quote_reports_the_daily_limit_once_the_phone_is_known(self):
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 50)
+        phone = self.new_phone()
+        with self.daily_limit(5):
+            self.assertEqual(self.guest_order([(vid, 3)], phone=phone).status_code, 201)
+            quote = self.client.post("/api/orders/quote",
+                                     json={"items": [{"variant_id": vid, "quantity": 3}], "phone": phone})
+        self.assertEqual((quote.status_code, quote.json()["detail"]), (422, "daily_quantity_limit"))
 
     def test_signed_in_customers_are_not_held_to_the_guest_cap(self):
         (vid, _), = self.variants(1)

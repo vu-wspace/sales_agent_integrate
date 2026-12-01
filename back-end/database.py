@@ -84,7 +84,11 @@ def initialize_schema(db):
         );
         CREATE INDEX IF NOT EXISTS shop_promotions_usage ON shop_order_promotions(promo_id, account_id);
         ALTER TABLE shop_order_promotions ALTER COLUMN account_id DROP NOT NULL;  -- guest checkout
-        CREATE INDEX IF NOT EXISTS shop_orders_phone ON shop_orders(phone);  -- guests' per-customer promo limits
+        -- Per-customer promotion limits and the 24-hour unit limit look orders up by phone and by account
+        -- (new names: IF NOT EXISTS would keep an older index of the same name with other columns)
+        DROP INDEX IF EXISTS shop_orders_phone;
+        CREATE INDEX IF NOT EXISTS shop_orders_phone_recent ON shop_orders(phone, created_at);
+        CREATE INDEX IF NOT EXISTS shop_orders_account_recent ON shop_orders(account_id, created_at);
         CREATE TABLE IF NOT EXISTS policies (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
