@@ -412,15 +412,55 @@ class StockAndOrderTests(unittest.TestCase):
             later = self.guest_order([(vid, 3)], phone=phone)
         self.assertEqual(later.status_code, 201, later.text)
 
-    def test_quote_reports_the_daily_limit_once_the_phone_is_known(self):
+    def test_quote_counts_the_account_but_does_not_reveal_a_phones_purchases(self):
         (vid, _), = self.variants(1)
         self.set_stock(vid, 50)
-        phone = self.new_phone()
+        phone, auth = self.new_phone(), self.new_account()
+        items = [{"variant_id": vid, "quantity": 3}]
         with self.daily_limit(5):
             self.assertEqual(self.guest_order([(vid, 3)], phone=phone).status_code, 201)
-            quote = self.client.post("/api/orders/quote",
-                                     json={"items": [{"variant_id": vid, "quantity": 3}], "phone": phone})
-        self.assertEqual((quote.status_code, quote.json()["detail"]), (422, "daily_quantity_limit"))
+            self.assertEqual(self.guest_order([(vid, 3)], phone=self.new_phone(), headers=auth).status_code, 201)
+            by_phone = self.client.post("/api/orders/quote", json={"items": items, "phone": phone})
+            order = self.guest_order([(vid, 3)], phone=phone)
+            by_account = self.client.post("/api/orders/quote", headers=auth, json={"items": items})
+        self.assertEqual(by_phone.status_code, 200, by_phone.text)  # anyone can send any phone to a quote
+        self.assertEqual((order.status_code, order.json()["detail"]), (422, "daily_quantity_limit"))
+        self.assertEqual((by_account.status_code, by_account.json()["detail"]), (422, "daily_quantity_limit"))
+
+    def test_retrying_the_order_that_reached_the_daily_limit_returns_it(self):
+        # A lost response is retried with the same order_id: the order already counts itself, so the retry must not
+        # be checked against the limit again (the customer would think a placed order failed)
+        (vid, _), (other, _) = self.variants(2)
+        self.set_stock(vid, 50)
+        self.set_stock(other, 50)
+        body = {"order_id": str(uuid.uuid4()),  # 5 units, within the guest cap of 3 per variant
+                "items": [{"variant_id": vid, "quantity": 3}, {"variant_id": other, "quantity": 2}],
+                "recipient": "Guest Tester", "phone": self.new_phone(), "address": "3 Test Street, Q1"}
+        with self.daily_limit(5):
+            first = self.client.post("/api/orders", json=body)
+            retry = self.client.post("/api/orders", json=body)
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(retry.json()["order_id"], body["order_id"])
+        self.assertEqual(retry.json()["total"], first.json()["total"])
+        self.assertEqual((self.stock(vid), self.stock(other)), (47, 48))  # taken once
+
+    def test_guests_with_different_phones_do_not_share_a_daily_budget(self):
+        # Guests have no account (NULL): it must never match another guest's NULL
+        (vid, _), = self.variants(1)
+        self.set_stock(vid, 50)
+        with self.daily_limit(5):
+            results = [self.guest_order([(vid, 3)], phone=self.new_phone()).status_code for _ in range(3)]
+        self.assertEqual(results, [201, 201, 201])
+
+    def test_phone_spellings_outside_the_vietnamese_format_are_rejected(self):
+        # "84...", "0084..." and padded numbers would each count as another customer for the per-phone limits
+        (vid, _), = self.variants(1)
+        items = [{"variant_id": vid, "quantity": 1}]
+        for phone in ("84912345678", "0084912345678", "+0912345678", "00912345678", "091234567", "+840912345678"):
+            with self.subTest(phone=phone):
+                response = self.client.post("/api/orders/quote", json={"items": items, "phone": phone})
+                self.assertEqual(response.status_code, 422, response.text)
 
     def test_signed_in_customers_are_not_held_to_the_guest_cap(self):
         (vid, _), = self.variants(1)

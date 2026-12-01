@@ -59,7 +59,9 @@ class Item(BaseModel):
     quantity: int = Field(ge=1, le=20)
 
 
-PHONE_PATTERN = r"^\+?[0-9]{9,15}$"
+# Vietnamese mobile numbers only, as the internal API: each spelling would otherwise be a separate customer for
+# the per-phone limits ("84...", "0084...", zero padding). "+84" is folded into "0" by Quote.local_phone.
+PHONE_PATTERN = r"^(0|\+84)[0-9]{9}$"
 # Guests (no account) can order without signing in, and every order holds stock until delivery: a small cap per
 # order keeps one anonymous client from emptying the catalogue. Signed-in customers keep the 20-per-variant limit.
 GUEST_MAX_PER_VARIANT = 3
@@ -146,7 +148,7 @@ def promotions(request: Request, response: Response):
     return [{**promo, "status": promotion_status(promo, now)} for promo in request.app.state.promotions]
 
 
-def prepare_order(db, promotions, items, account_id, code, phone=None):
+def prepare_order(db, promotions, items, account_id, code, phone=None, daily_by_phone=True):
     quantities = Counter()
     for item in items:
         quantities[item.variant_id] += item.quantity
@@ -159,7 +161,7 @@ def prepare_order(db, promotions, items, account_id, code, phone=None):
            FROM shop_order_items i JOIN shop_orders o ON o.id = i.order_id
            WHERE o.created_at > CURRENT_TIMESTAMP - INTERVAL '24 hours'
              AND (o.account_id = %(account)s OR o.phone = %(phone)s)""",
-        {"account": account_id, "phone": phone},
+        {"account": account_id, "phone": phone if daily_by_phone else None},  # = NULL matches nothing
     ).fetchone()[0]
     if recent + sum(quantities.values()) > DAILY_MAX_UNITS:
         raise HTTPException(422, "daily_quantity_limit")
@@ -184,6 +186,9 @@ def quote(body: Quote, customer: OptionalCustomer, request: Request):
         _, _, price, _ = prepare_order(
             db, request.app.state.promotions, body.items, customer and customer["id"],
             (body.promo_code or "").strip().upper(), body.phone,
+            # Daily limit by account only: with the phone, anyone could read how many units a number bought today.
+            # The order itself still counts the phone.
+            daily_by_phone=False,
         )
         return price
 
