@@ -1,0 +1,16 @@
+# FastAPI Cloud deploy (`fastapi deploy` from this folder): the back-end plus the storefront, see cloud_app.py.
+# Docker Compose does not use this file; it installs back-end/requirements.txt. Keep the two lists in step.
+[project]
+name = "pocket"
+version = "0.1.0"
+requires-python = "==3.14.*"  # same as back-end/Dockerfile
+dependencies = [
+    "fastapi[standard]==0.162.0",  # [standard]: the fastapi CLI, which runs the app in the cloud
+    "uvicorn==0.54.0",
+    "psycopg[binary]==3.3.9",
+    "cryptography==50.0.2",
+    "pika==1.5.0",
+]
+
+[tool.fastapi]
+entrypoint = "cloud_app:app"

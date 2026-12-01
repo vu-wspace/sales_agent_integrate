@@ -55,6 +55,31 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Mở http://localhost:8000 cho cửa hàng và http://localhost:8000/docs cho Swagger. Cách này chỉ chạy backend: không có gateway và agent, nên chatbot trả lời theo từ khóa.
 
+### Deploy lên FastAPI Cloud
+
+Deploy một app: backend kèm luôn trang web (backend phục vụ `front-end/public` ở `/`). FastAPI Cloud không có Postgres, nên dùng Postgres bên ngoài, ví dụ Neon. Agent, gateway, RabbitMQ, Qdrant và nginx không đi theo: chatbot trả lời theo từ khóa.
+
+- `pyproject.toml` ở thư mục gốc khai báo Python 3.14, các thư viện (giữ khớp với `back-end/requirements.txt`) và `entrypoint = "cloud_app:app"`. `cloud_app.py` thêm `back-end/` vào `sys.path` rồi nạp `main:app`. `uv.lock` khóa phiên bản thư viện, `.fastapicloudignore` bỏ agent, gateway, test và file Docker khỏi bản upload.
+- Lần đầu, chạy ở **thư mục gốc repo**, không phải `back-end/`. Để trống Root Directory trong dashboard.
+
+```powershell
+pip install "fastapi[standard]"
+fastapi login
+fastapi deploy
+```
+
+- Lần deploy đầu tạo app và thư mục `.fastapicloud/` (đã gitignore). Bản đầu khởi động lỗi vì chưa có database. Đặt biến môi trường rồi deploy lại. Chuỗi Neon dùng bản pooled, có `sslmode=require`:
+
+```powershell
+fastapi cloud env set --secret DATABASE_URL "postgresql://user:password@host/db?sslmode=require"
+fastapi cloud env set --secret PII_KEY "<khóa Fernet, lệnh tạo trong .env.example>"
+fastapi cloud env set RATE_LIMIT 1
+fastapi deploy
+```
+
+- Không cần `INTERNAL_TOKEN` vì không có agent; API nội bộ trả 503. Không có `RABBITMQ_URL` thì sửa chính sách vẫn lưu, chỉ trả `"published": false`. Email xác nhận gửi qua SMTP không mã hóa, không đăng nhập (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`), nên phần lớn nhà cung cấp email thật sẽ không nhận; đơn vẫn được tạo, lỗi chỉ ghi log.
+- **Giới hạn tần suất:** FastAPI Cloud không có nginx, nên `RATE_LIMIT=1` bật cùng giới hạn đó ngay trong backend: đăng nhập và đăng ký 5 yêu cầu/phút, `/api/orders` 10 yêu cầu/phút mỗi IP, cho vượt thêm 5, quá thì trả 429. IP lấy từ mục cuối của `X-Forwarded-For` do proxy của nền tảng thêm vào. Bộ đếm nằm trong RAM của từng replica (gói Hobby tối đa 3), nên hạn mức thực tế có thể gấp tới 3 lần. Docker Compose không đặt biến này vì nginx đã giới hạn. Đừng bật nó ở nơi không có proxy ghi `X-Forwarded-For`: khi đó client tự đặt header để đổi IP.
+
 ### Kết nối Neon trên Vercel
 
 Đặt **Root Directory** của project FastAPI là `back-end`. Kết nối Neon và đặt `DATABASE_URL` trong biến môi trường của project backend. Dùng chuỗi kết nối pooled do Neon cung cấp. Frontend gọi API của backend qua HTTPS. Các file danh mục, chính sách và khuyến mãi nằm trong `back-end/data/source/` để đi cùng mã backend.

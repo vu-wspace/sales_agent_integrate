@@ -469,6 +469,43 @@ class StockAndOrderTests(unittest.TestCase):
 
     # ---------------------------------------------------------------- internal API
 
+    # ---------------------------------------------------------------- per-IP rate limit (deployments without nginx)
+
+    def test_rate_limit_matches_nginx_and_keys_on_the_proxys_hop(self):
+        import main
+        main._buckets.clear()
+        self.addCleanup(main._buckets.clear)
+        bad_login = {"username": "nobody_rate", "password": "wrong-password-1"}
+
+        def login(forwarded):
+            return self.client.post("/api/auth/login", json=bad_login,
+                                    headers={"X-Forwarded-For": forwarded}).status_code
+
+        self.assertEqual([login("203.0.113.5") for _ in range(8)], [401] * 8)  # off without RATE_LIMIT
+        with mock.patch.dict(os.environ, {"RATE_LIMIT": "1"}):
+            main._buckets.clear()
+            self.assertEqual([login("203.0.113.5") for _ in range(7)], [401] * 6 + [429])  # 1 + burst 5, as nginx
+            self.assertEqual(login("10.0.0.1, 203.0.113.5"), 429)  # a hop the client added in front changes nothing
+            self.assertEqual(login("203.0.113.5, 203.0.113.9"), 401)  # another client, as the proxy saw it
+            logout = [self.client.post("/api/auth/logout", headers={"X-Forwarded-For": "203.0.113.5"}).status_code
+                      for _ in range(3)]
+            (vid, _), = self.variants(1)
+            quotes = [self.client.post("/api/orders/quote", headers={"X-Forwarded-For": "203.0.113.7"},
+                                       json={"items": [{"variant_id": vid, "quantity": 1}]}).status_code
+                      for _ in range(7)]
+        self.assertNotIn(429, logout)
+        self.assertEqual(quotes, [200] * 6 + [429])
+
+    def test_rate_limit_refills_at_the_configured_rate(self):
+        import main
+        self.addCleanup(main._buckets.clear)
+        main._buckets.clear()
+        self.assertEqual([main.allow_request("auth", "ip", 0.0) for _ in range(7)], [True] * 6 + [False])
+        self.assertFalse(main.allow_request("auth", "ip", 11.0))  # 5 per minute: one every 12 s
+        self.assertTrue(main.allow_request("auth", "ip", 12.5))
+        self.assertFalse(main.allow_request("auth", "ip", 12.5))
+        self.assertEqual([main.allow_request("auth", "ip", 600.0) for _ in range(7)], [True] * 6 + [False])  # capped
+
     def test_internal_api_requires_the_token(self):
         self.assertEqual(self.client.get("/internal/catalog").status_code, 401)
         self.assertEqual(self.client.get("/internal/catalog", headers={"X-Internal-Token": "wrong"}).status_code, 401)

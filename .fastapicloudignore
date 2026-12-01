@@ -1,0 +1,10 @@
+# Only the back-end and the storefront go to FastAPI Cloud (.gitignore applies too: .venv, .env, caches)
+agent/
+gateway/
+compose*.yaml
+back-end/test_*.py
+back-end/Dockerfile
+back-end/.dockerignore
+back-end/data/source/scrape_phone.py
+front-end/test/
+front-end/nginx.conf
