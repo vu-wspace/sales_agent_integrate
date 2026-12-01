@@ -247,7 +247,7 @@ async function sendChatMessage(text) {
 }
 
 // The agent's own greeting (POST /chat/session -> agent /session) replaces the static one in index.html and
-// opens the conversation thread. When the agent is unreachable the static greeting stays.
+// opens the conversation thread. Returns false when the agent is unreachable: the static greeting stays.
 async function startAgentSession() {
   try {
     const response = await fetch("/chat/session", {
@@ -255,7 +255,7 @@ async function startAgentSession() {
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-    if (!response.ok) return;
+    if (!response.ok) return false;
     const { greeting, thread_id: threadId } = await response.json();
     chatThreadId ??= threadId;  // a message sent meanwhile already started its own thread: keep that one
     const first = chatMessages.querySelector(".chat-message");
@@ -263,43 +263,67 @@ async function startAgentSession() {
       first.classList.add("md");
       renderAgentMessage(first, greeting);
     }
+    return true;
   } catch {
-    // keep the static greeting
+    return false;
   }
 }
 
-// Policy hints above the input, one per store policy ("Chính sách bảo hành sản phẩm Apple" -> "Bảo hành Apple").
-// They replace the static Giao hàng / Đổi trả hints; "Khuyến mãi" (not a policy) stays last.
+// One hint per store policy: a short label and the full question it sends.
+// "Chính sách bảo hành sản phẩm Apple" -> "Bảo hành Apple" / "Cho em hỏi về chính sách bảo hành sản phẩm Apple".
+// "sản phẩm" is dropped only before a brand (capital letter). null when the policy has no usable title.
+function policyHint(title) {
+  if (typeof title !== "string" || !title.trim()) return null;
+  const full = title.normalize("NFC").trim();
+  const short = full.replace(/^chính sách\s+/i, "").replace(/\s+sản phẩm(?=\s+\p{Lu})/u, "");
+  return {
+    label: short.charAt(0).toUpperCase() + short.slice(1),
+    question: `Cho em hỏi về ${full.charAt(0).toLowerCase()}${full.slice(1)}`,
+  };
+}
+
+// Policy hints above the input, from /api/policies. They replace the static Giao hàng / Đổi trả hints;
+// "Khuyến mãi" (not a policy) stays last. Returns false on failure: the static hints stay.
 async function loadPolicyHints() {
   try {
     const response = await fetch("/api/policies");
-    if (!response.ok) return;
-    const policies = await response.json();
-    if (!policies.length) return;
+    if (!response.ok) return false;
+    const hints = (await response.json()).map((policy) => policyHint(policy?.title)).filter(Boolean);
+    if (!hints.length) return true;
     const topics = document.querySelector("#chatbot-topics");
-    const hints = policies.map(({ title }) => {
-      const label = title.replace(/^chính sách\s+/i, "").replace(/sản phẩm\s+/i, "");
+    const buttons = hints.map(({ label, question }) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = label.charAt(0).toUpperCase() + label.slice(1);
-      button.dataset.question = `Cho em hỏi về ${title.charAt(0).toLowerCase()}${title.slice(1)}`;
+      button.textContent = label;
+      button.dataset.question = question;
       return button;
     });
     const promo = topics.querySelector("[data-hint='promotions']");
-    topics.replaceChildren(...hints, ...(promo ? [promo] : []));
+    topics.replaceChildren(...buttons, ...(promo ? [promo] : []));
     setChatBusy(chatBusy);  // new buttons follow the current busy state
+    return true;
   } catch {
-    // keep the static hints
+    return false;
   }
 }
 
-let chatStarted = false;
+// Run task on panel open until it has succeeded once; a failure (429, agent restarting) retries at the next open.
+function untilSucceeded(task) {
+  let state = "idle";  // idle -> running -> done, or back to idle when the task fails
+  return async () => {
+    if (state !== "idle") return;
+    state = "running";
+    state = (await task()) ? "done" : "idle";
+  };
+}
+
+const ensureGreeting = untilSucceeded(startAgentSession);
+const ensurePolicyHints = untilSucceeded(loadPolicyHints);
 
 function setChatbotOpen(open, restoreFocus = true) {
-  if (open && !chatStarted) {
-    chatStarted = true;
-    startAgentSession();
-    loadPolicyHints();
+  if (open) {
+    ensureGreeting();
+    ensurePolicyHints();
   }
   chatbot.hidden = !open;
   chatbotToggle.hidden = open;
